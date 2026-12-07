@@ -1,16 +1,19 @@
 // Log a meal: pick photos from the gallery, or type it. Typing matches the personal food
-// library first (offline, free); only unmatched text goes to the PC's parser.
+// library first (offline, free). Pasted template text (### blocks, e.g. from Doubao) is read by rules
+// on the device: no model, no tokens, no PC. Only other free text goes to the PC's parser.
 import { AnimatePresence, motion } from 'motion/react'
 import { useMemo, useState } from 'react'
+import foodPrompt from '../../../shared/prompts/food_photo.md?raw'
 import { api, hasServer } from '../lib/api'
 import { localIso, todayStr } from '../lib/dates'
 import { save } from '../lib/db'
 import { draftFrom, search, type FoodEntry } from '../lib/foods'
 import { useLibrary } from '../lib/hooks'
+import { parseFoods } from '../lib/parse'
 import { useSelectedDate } from '../lib/router'
 import { MEALS, mealTypeFor } from '../lib/rules'
 import type { DietDraft, DietRow } from '../lib/types'
-import { IconCamera, IconPencil, IconSpark, IconX } from '../ui/icons'
+import { IconCamera, IconCheck, IconDoc, IconPencil, IconSpark, IconX } from '../ui/icons'
 import { Button, CommitButton, Segmented, Sheet, cx, fmt, inputCls, toast } from '../ui/kit'
 import { FoodSheet } from './FoodSheet'
 
@@ -23,7 +26,9 @@ export function AddSheet({ open, onClose, onPickPhotos }: { open: boolean; onClo
   const [editing, setEditing] = useState<number | null>(null)
   const [parsing, setParsing] = useState(false)
 
-  const matches = useMemo(() => (text.trim() ? search(library, text) : []), [library, text])
+  // Text that looks like the template is read by rules right away
+  const template = useMemo(() => (/###|(食物|食品|菜名|food)\s*[:：]/i.test(text) ? parseFoods(text) : []), [text])
+  const matches = useMemo(() => (text.trim() && !template.length ? search(library, text) : []), [library, text, template.length])
   const frequent = useMemo(() => [...library].sort((a, b) => b.times - a.times || (a.lastDate < b.lastDate ? 1 : -1)).slice(0, 8), [library])
 
   const reset = () => {
@@ -38,6 +43,21 @@ export function AddSheet({ open, onClose, onPickPhotos }: { open: boolean; onClo
   const addEntry = (e: FoodEntry) => {
     setDrafts((ds) => [...ds, draftFrom(e, text || e.name, date, meal)])
     setText('')
+  }
+
+  const addTemplate = () => {
+    setDrafts((ds) => [...ds, ...template.map((f) => ({ ...f, date, meal_type: f.meal_type ?? meal, source: 'template' }))])
+    setText('')
+    toast.ok(`按模板读出 ${template.length} 项，没有调用 AI`)
+  }
+
+  const copyPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(foodPrompt.trim())
+      toast.ok('提示词已复制：发给豆包并附上照片，把它的回复粘贴回来')
+    } catch {
+      toast.error('复制失败，请手动长按复制')
+    }
   }
 
   const askPc = async () => {
@@ -96,13 +116,21 @@ export function AddSheet({ open, onClose, onPickPhotos }: { open: boolean; onClo
         <Segmented label="餐次" options={MEALS.map((m) => ({ value: m, label: m.replace('餐', '') }))} value={meal} onChange={setMeal} />
       </div>
       <div className="relative mt-2">
-        <input
-          className={cx(inputCls, 'pr-10')}
+        {/* A textarea, so pasted template text keeps its line breaks; Enter still picks, Shift+Enter breaks the line */}
+        <textarea
+          className={cx(inputCls, 'h-auto min-h-12 resize-none py-3 pr-10 leading-snug')}
+          rows={Math.min(8, Math.max(1, text.split('\n').length))}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="牛肉面、鸡胸肉 150g、猪肉包 ×2"
+          placeholder="牛肉面、鸡胸肉 150g、猪肉包 ×2，或粘贴模板"
           enterKeyHint="search"
-          onKeyDown={(e) => e.key === 'Enter' && (matches[0] ? addEntry(matches[0]) : text.trim() && hasServer() && void askPc())}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
+            e.preventDefault()
+            if (template.length) addTemplate()
+            else if (matches[0]) addEntry(matches[0])
+            else if (text.trim() && hasServer()) void askPc()
+          }}
         />
         {text && (
           <button type="button" aria-label="清空" onClick={() => setText('')} className="absolute right-1 top-1 grid h-10 w-10 place-items-center text-ink-3">
@@ -111,7 +139,29 @@ export function AddSheet({ open, onClose, onPickPhotos }: { open: boolean; onClo
         )}
       </div>
 
-      {text.trim() ? (
+      {template.length > 0 ? (
+        <div className="mt-2 rounded-2xl border border-line bg-raised p-3">
+          <p className="flex items-center gap-1.5 text-[13px] font-semibold">
+            <IconDoc size={16} />
+            识别到模板，按规则读取，不调用 AI
+          </p>
+          <ul className="mt-2 grid gap-1">
+            {template.map((f, i) => (
+              <li key={i} className="flex items-baseline gap-2 text-[14px]">
+                <span className="min-w-0 flex-1 truncate">
+                  {f.food_name}
+                  {f.amount && <span className="ml-1.5 text-[12px] text-ink-3">{f.amount}</span>}
+                </span>
+                <span className="num font-semibold">{f.calories == null ? '热量?' : fmt(f.calories)}</span>
+              </li>
+            ))}
+          </ul>
+          <Button variant="primary" className="mt-3 h-11 w-full" onClick={addTemplate}>
+            <IconCheck size={18} />
+            加入这 {template.length} 项
+          </Button>
+        </div>
+      ) : text.trim() ? (
         <ul className="mt-2 grid gap-1">
           {matches.map((e) => (
             <li key={e.name}>
@@ -175,13 +225,18 @@ export function AddSheet({ open, onClose, onPickPhotos }: { open: boolean; onClo
       </AnimatePresence>
 
       {drafts.length === 0 && !text && (
-        <Button variant="quiet" className="mt-4 w-full" onClick={() => {
-            setDrafts([{ date, meal_type: meal, food_name: '', source: 'manual' }])
-            setEditing(0)
-          }}>
-          <IconPencil size={18} />
-          手动填一项
-        </Button>
+        <>
+          <Button variant="quiet" className="mt-4 w-full" onClick={() => {
+              setDrafts([{ date, meal_type: meal, food_name: '', source: 'manual' }])
+              setEditing(0)
+            }}>
+            <IconPencil size={18} />
+            手动填一项
+          </Button>
+          <button type="button" onClick={copyPrompt} className="mt-2 w-full py-2 text-center text-[13px] text-ink-3 underline-offset-4 hover:underline">
+            复制提示词去豆包识图，结果粘贴回来（不花 token）
+          </button>
+        </>
       )}
 
       <FoodSheet
