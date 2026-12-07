@@ -340,6 +340,20 @@ def parse(text: str, default_date: str | None = None) -> dict:
     return result
 
 
+def merge_results(parts: list[dict]) -> dict:
+    """把多段各自解析的结果合成一份（结构同 parse 的返回值）。
+
+    拍照识餐按每张照片单独解析，每张有自己的日期和餐次，最后合并给前端预览。
+    """
+    merged: dict = {"diet": [], "workout": [], "body": [], "unparsed": [], "warnings": []}
+    for part in parts:
+        for key in merged:
+            merged[key].extend(part.get(key) or [])
+    # 同一句提示在多张图里重复出现时只留一次
+    merged["warnings"] = list(dict.fromkeys(merged["warnings"]))
+    return merged
+
+
 # 提供给前端「一键复制」的豆包提示词。
 # 日期不交给模型写，由后端按粘贴时刻自动补，比让模型输出「今天」可靠。
 DOUBAO_PROMPT = """识别图片中的食物，严格按下面格式输出，不要加任何解释或前后缀文字。

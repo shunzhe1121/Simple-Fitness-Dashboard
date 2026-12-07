@@ -10,13 +10,12 @@ from __future__ import annotations
 import json
 from datetime import date as _date, timedelta as _timedelta
 
-from . import db, nutrition, utils
+from . import db, nutrition, rules, utils
 
-# 手表实测总消耗的下限：低于此值视为「当天还没过完」的半截数据，不当作 TDEE
-_MEASURED_BURN_MIN = 1200.0
-# 日均步数参考值与单步消耗，用于把「当前步数」折算成当天的实时消耗
-_DAILY_STEPS_REF = 8000
-_STEP_KCAL = 0.05
+# 手表实测总消耗的下限、日均步数参考值与单步消耗，都在 shared/rules.json
+_MEASURED_BURN_MIN = rules.MEASURED_BURN_MIN
+_DAILY_STEPS_REF = rules.DAILY_STEPS_REF
+_STEP_KCAL = rules.STEP_KCAL
 
 # 三类记录的元信息。表名只来自这个字典，不接受外部拼接，
 # 因此 SQL 里直接内插表名是安全的。
@@ -35,6 +34,7 @@ RECORD_TYPES: dict[str, dict] = {
             "carbs",
             "source",
             "note",
+            "photo_uid",
         ],
         "numeric": ["calories", "protein", "fat", "carbs"],
         "required": ["food_name"],
@@ -105,7 +105,7 @@ def _meta(record_type: str) -> dict:
     return meta
 
 
-def _normalize(record_type: str, data: dict) -> dict:
+def normalize_fields(record_type: str, data: dict) -> dict:
     """按元信息裁剪字段、归一化日期与数值。"""
     meta = _meta(record_type)
     cleaned: dict = {}
@@ -136,7 +136,7 @@ def _normalize(record_type: str, data: dict) -> dict:
 def add_record(record_type: str, data: dict) -> dict:
     """新增一条记录，返回入库后的完整行。"""
     meta = _meta(record_type)
-    cleaned = _normalize(record_type, data)
+    cleaned = normalize_fields(record_type, data)
     cleaned["created_at"] = utils.now_str()
 
     columns = ", ".join(cleaned)
@@ -166,7 +166,7 @@ def upsert_device_record(record_type: str, data: dict, match: dict) -> dict:
     match 传 {"date": ...} 或 {"date": ..., "category": ...}。
     """
     meta = _meta(record_type)
-    cleaned = _normalize(record_type, data)
+    cleaned = normalize_fields(record_type, data)
     cleaned["source"] = "garmin"
     cleaned["created_at"] = utils.now_str()
 
@@ -340,7 +340,9 @@ def describe_record(record_type: str, row: dict) -> str:
 # ---------------------------------------------------------------- 汇总统计
 
 
-def latest_measured_burn(date: str | None = None, window_days: int = 7) -> dict | None:
+def latest_measured_burn(
+    date: str | None = None, window_days: int = rules.MEASURED_BURN_WINDOW_DAYS
+) -> dict | None:
     """取最近一次「已经过完那一天」的手表实测总消耗，供当日目标与缺口使用。
 
     佳明的总消耗是「当天 0 点到此刻」的累计值，所以当天任何时刻取到的都只是
@@ -594,8 +596,11 @@ def get_profile() -> dict:
     return profile
 
 
-def update_profile(fields: dict) -> dict:
-    """更新个人资料。"""
+def update_profile(fields: dict, updated_at: str | None = None) -> dict:
+    """更新个人资料。
+
+    updated_at 只在同步时传入（保留另一端的修改时刻）；本机编辑由触发器自动记时间。
+    """
     allowed = ["height", "birth_year", "gender", "activity_level", "goal_type"]
     numeric = {"height"}
     integer = {"birth_year"}
@@ -613,7 +618,8 @@ def update_profile(fields: dict) -> dict:
             updates[field] = None if value is None else str(value).strip() or None
 
     if updates:
-        updates["updated_at"] = utils.now_str()
+        if updated_at:
+            updates["updated_at"] = updated_at
         assignments = ", ".join(f"{field} = ?" for field in updates)
         db.execute(
             f"UPDATE user_profile SET {assignments} WHERE id = 1",
@@ -627,8 +633,8 @@ def get_goals() -> dict:
     return db.query_one("SELECT * FROM goals WHERE id = 1") or {}
 
 
-def update_goals(fields: dict) -> dict:
-    """更新目标设定。"""
+def update_goals(fields: dict, updated_at: str | None = None) -> dict:
+    """更新目标设定。updated_at 的含义同 update_profile。"""
     allowed = [
         "bmr",
         "tdee",
@@ -651,7 +657,8 @@ def update_goals(fields: dict) -> dict:
         )
 
     if updates:
-        updates["updated_at"] = utils.now_str()
+        if updated_at:
+            updates["updated_at"] = updated_at
         assignments = ", ".join(f"{field} = ?" for field in updates)
         db.execute(
             f"UPDATE goals SET {assignments} WHERE id = 1", tuple(updates.values())
@@ -819,12 +826,21 @@ def last_garmin_sync() -> dict | None:
 #           → failed（识别失败，可重试）
 
 
-def add_meal_image(day: str, stored_name: str, original: str, mime: str) -> dict:
-    """登记一张已落盘的餐食图片。"""
+def add_meal_image(
+    day: str,
+    stored_name: str,
+    original: str,
+    mime: str,
+    taken_at: str | None = None,
+    meal_type: str | None = None,
+    uid: str | None = None,
+) -> dict:
+    """登记一张已落盘的餐食图片。uid 由手机端给出时沿用，便于两端认出同一张图。"""
     record_id = db.execute(
-        "INSERT INTO meal_images (date, original, stored_name, mime, status, created_at) "
-        "VALUES (?, ?, ?, ?, 'pending', ?)",
-        (day, original, stored_name, mime, utils.now_str()),
+        "INSERT INTO meal_images "
+        "(date, original, stored_name, mime, status, taken_at, meal_type, uid, created_at) "
+        "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
+        (day, original, stored_name, mime, taken_at, meal_type, uid, utils.now_str()),
     )
     return get_meal_image(record_id) or {}
 
@@ -832,6 +848,12 @@ def add_meal_image(day: str, stored_name: str, original: str, mime: str) -> dict
 def get_meal_image(meal_id: int) -> dict | None:
     return db.query_one(
         "SELECT * FROM meal_images WHERE id = ? AND deleted_at IS NULL", (meal_id,)
+    )
+
+
+def get_meal_image_by_uid(uid: str) -> dict | None:
+    return db.query_one(
+        "SELECT * FROM meal_images WHERE uid = ? AND deleted_at IS NULL", (uid,)
     )
 
 
@@ -854,18 +876,18 @@ def list_unanalyzed_meal_images(day: str | None = None) -> list[dict]:
     if day:
         return db.query(
             "SELECT * FROM meal_images WHERE deleted_at IS NULL AND date = ? "
-            "AND status IN ('pending', 'failed') ORDER BY id ASC",
+            "AND status IN ('pending', 'failed') ORDER BY COALESCE(taken_at, created_at), id",
             (day,),
         )
     return db.query(
         "SELECT * FROM meal_images WHERE deleted_at IS NULL "
-        "AND status IN ('pending', 'failed') ORDER BY id ASC"
+        "AND status IN ('pending', 'failed') ORDER BY COALESCE(taken_at, created_at), id"
     )
 
 
 def update_meal_image(meal_id: int, **fields) -> dict | None:
     """更新图片状态。字段走白名单，避免把任意键拼进 SQL。"""
-    allowed = {"status", "result_text", "error", "record_ids", "date"}
+    allowed = {"status", "result_text", "error", "record_ids", "date", "meal_type"}
     updates = {key: value for key, value in fields.items() if key in allowed}
     if not updates:
         return get_meal_image(meal_id)
@@ -907,8 +929,13 @@ def import_all(data: dict, replace: bool = False) -> dict:
     result: dict[str, int] = {}
 
     if replace:
+        # 用软删除而不是 DELETE：被替换掉的记录要作为墓碑同步到手机，否则手机上还留着
         for record_type in RECORD_TYPES:
-            db.execute(f"DELETE FROM {RECORD_TYPES[record_type]['table']}")
+            db.execute(
+                f"UPDATE {RECORD_TYPES[record_type]['table']} SET deleted_at = ? "
+                "WHERE deleted_at IS NULL",
+                (utils.now_str(),),
+            )
 
     records = data.get("records")
     if isinstance(records, list):

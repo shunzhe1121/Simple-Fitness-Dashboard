@@ -7,7 +7,7 @@ BMR 采用 Mifflin-St Jeor 公式，比旧的 Harris-Benedict 在现代人群上
 
 from __future__ import annotations
 
-from . import utils
+from . import rules, utils
 
 # 活动水平系数
 ACTIVITY_LEVELS: dict[str, dict] = {
@@ -218,50 +218,7 @@ def missing_profile_fields(profile: dict) -> list[str]:
 # 正值代表在制造缺口（倾向减脂），负值代表盈余（倾向增重）。
 # 分级阈值取自常见健身营养学经验：每 7700 千卡缺口约对应 1kg 脂肪，
 # 因此每天缺口 500 千卡 ≈ 每周减 0.5kg，属于推荐的中等强度。
-DEFICIT_BANDS: list[dict] = [
-    {
-        "level": "extreme",
-        "label": "极速减脂",
-        "tone": "danger",
-        "min": 1000,
-        "desc": "每天缺口≥1000千卡，每周可能掉1kg以上，易掉肌肉、代谢下降、反弹，一般不建议。",
-    },
-    {
-        "level": "high",
-        "label": "高强度减脂",
-        "tone": "warn",
-        "min": 750,
-        "desc": "每天缺口750–1000千卡，每周约减0.7–0.9kg，适合有经验者短期冲刺，需盯紧蛋白质与微量营养。",
-    },
-    {
-        "level": "moderate",
-        "label": "中度减脂",
-        "tone": "ok",
-        "min": 500,
-        "desc": "每天缺口500–750千卡，每周约减0.5–0.7kg，强度与可持续性平衡，多数人推荐区间。",
-    },
-    {
-        "level": "mild",
-        "label": "轻度减脂",
-        "tone": "ok",
-        "min": 200,
-        "desc": "每天缺口200–500千卡，每周约减0.2–0.5kg，最温和、最容易长期坚持。",
-    },
-    {
-        "level": "maintain",
-        "label": "基本持平",
-        "tone": "neutral",
-        "min": -200,
-        "desc": "缺口在±200千卡内，摄入接近消耗，体重基本稳定。",
-    },
-    {
-        "level": "surplus",
-        "label": "热量盈余",
-        "tone": "warn",
-        "min": None,
-        "desc": "摄入高于消耗≥200千卡，体重易上升；增肌期可用，减脂期应避免。",
-    },
-]
+DEFICIT_BANDS: list[dict] = rules.DEFICIT_BANDS  # 档位表在 shared/rules.json
 
 
 def classify_deficit(deficit: float | None) -> dict | None:

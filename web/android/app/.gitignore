@@ -1,0 +1,6 @@
+/build/*
+!/build/.npmkeep
+
+# Release keystore: each machine keeps its own copy
+*.jks
+*.keystore

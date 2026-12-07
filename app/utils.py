@@ -149,3 +149,39 @@ def age_from_birth_year(birth_year: int | None) -> int | None:
         return None
     age = date.today().year - int(birth_year)
     return age if 0 < age < 130 else None
+
+
+def server_addresses(port: int) -> dict:
+    """本机可被手机访问的地址：局域网和 Tailscale（100.64.0.0/10 网段）。
+
+    给「连接手机」的二维码用。探测不到就返回 None，界面上让用户手填。
+    """
+    import ipaddress
+    import socket
+
+    found: set[str] = set()
+    try:
+        found.update(socket.gethostbyname_ex(socket.gethostname())[2])
+    except OSError:
+        pass
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("223.5.5.5", 80))  # 不发包，只借路由表选出对外网卡
+        found.add(probe.getsockname()[0])
+    except OSError:
+        pass
+    finally:
+        probe.close()
+
+    tailnet = ipaddress.ip_network("100.64.0.0/10")
+    lan = tailscale = None
+    for text in sorted(found):
+        ip = ipaddress.ip_address(text)
+        if ip.is_loopback:
+            continue
+        if ip in tailnet:
+            tailscale = tailscale or f"http://{ip}:{port}"
+        elif ip.is_private:
+            lan = lan or f"http://{ip}:{port}"
+    return {"lan": lan, "tailscale": tailscale}
+

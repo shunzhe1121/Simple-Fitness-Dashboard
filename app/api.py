@@ -23,7 +23,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import config, db, freetext, nutrition, parser, repository, utils
+from . import config, db, freetext, nutrition, parser, repository, sync, utils
 from .agent import graph as agent_graph
 
 app = FastAPI(title="健身记录助手", version="1.0.0")
@@ -94,11 +94,20 @@ async def access_guard(request: Request, call_next):
     令牌是唯一凭据：带 ?k=令牌 首次进入后种下 cookie，之后凭 cookie 放行。
     重定向用相对路径，避免 Cloudflare 终结 TLS 后 scheme 判断出错。
     """
-    if not config.access_enabled():
+    if not config.access_enabled() or request.method == "OPTIONS":
+        # OPTIONS 是浏览器的跨域预检，不带凭据；放行后由 CORS 中间件应答
         return await call_next(request)
 
     token = config.ACCESS_TOKEN
     if request.cookies.get(config.COOKIE_NAME) == token:
+        return await call_next(request)
+
+    # 手机 App 不走浏览器 cookie，配对时存下令牌，每次请求放在 Authorization 头里
+    if request.headers.get("authorization") == f"Bearer {token}":
+        return await call_next(request)
+
+    if request.query_params.get("k") == token and request.url.path.startswith("/api/"):
+        # 手机 App 里的 <img> 带不了请求头，图片地址里附令牌，直接放行不种 cookie
         return await call_next(request)
 
     if request.query_params.get("k") == token:
@@ -191,6 +200,7 @@ def get_meta() -> dict:
         },
         "doubao_prompt": parser.DOUBAO_PROMPT,
         "chat_history_days": config.CHAT_HISTORY_DAYS,
+        "addresses": utils.server_addresses(config.PORT),
     }
 
 
@@ -405,6 +415,7 @@ def parse_import(payload: ParsePayload) -> dict:
 
 class MealAnalyzePayload(BaseModel):
     ids: Optional[list[int]] = None
+    uids: Optional[list[str]] = None
     date: Optional[str] = None
 
 
@@ -412,16 +423,24 @@ class MealAnalyzePayload(BaseModel):
 async def meals_upload(
     files: list[UploadFile] = File(...),
     date: Optional[str] = Form(None),
+    taken_at: Optional[list[str]] = Form(None),
+    uid: Optional[list[str]] = Form(None),
 ) -> dict:
-    """上传一张或多张餐食照片。原图压缩后落盘，单张失败不影响其余。"""
+    """上传一张或多张餐食照片。原图压缩后落盘，单张失败不影响其余。
+
+    每张照片各自归到「拍摄那天、拍摄时段对应的餐次」：
+    taken_at（客户端读好的拍摄时间，与 files 一一对应）> 照片 EXIF > date 参数 > 今天。
+    手机端压缩时会丢 EXIF，所以由它先读出时间再随 taken_at 一起传。
+    uid 同样与 files 一一对应，是手机端给这张图的全局 ID，用于同步认图。
+    """
     from . import vision
 
-    day = utils.resolve_date(date) or utils.today_str()
+    fallback_day = utils.resolve_date(date) or utils.today_str()
     limit_bytes = config.MAX_IMAGE_MB * 1024 * 1024
     saved: list[dict] = []
     failed: list[dict] = []
 
-    for item in files:
+    for index, item in enumerate(files):
         name = item.filename or "photo.jpg"
         try:
             raw = await item.read()
@@ -433,9 +452,23 @@ async def meals_upload(
                     {"name": name, "error": f"超过 {config.MAX_IMAGE_MB:g} MB 上限"}
                 )
                 continue
+            given = taken_at[index] if taken_at and index < len(taken_at) else None
+            shot_at = vision.normalize_taken_at(given) or vision.read_taken_at(raw)
+            day = shot_at[:10] if shot_at else fallback_day
+            photo_uid = (uid[index] if uid and index < len(uid) else None) or None
+            if photo_uid and repository.get_meal_image_by_uid(photo_uid):
+                # 手机重传同一张图（上次传到一半断网）：已经有了就直接算成功
+                saved.append(repository.get_meal_image_by_uid(photo_uid))
+                continue
             stored = vision.save_image(raw, name, day)
             row = repository.add_meal_image(
-                day, stored["stored_name"], name, stored["mime"]
+                day,
+                stored["stored_name"],
+                name,
+                stored["mime"],
+                taken_at=shot_at,
+                meal_type=vision.meal_type_for(shot_at),
+                uid=photo_uid,
             )
             row["bytes"] = stored["bytes"]
             saved.append(row)
@@ -444,7 +477,7 @@ async def meals_upload(
         except Exception as error:  # noqa: BLE001 — 单张失败不能拖垮整批
             failed.append({"name": name, "error": f"保存失败：{error}"})
 
-    return {"date": day, "saved": saved, "failed": failed}
+    return {"date": fallback_day, "saved": saved, "failed": failed}
 
 
 @app.get("/api/meals")
@@ -471,6 +504,23 @@ def meal_image(meal_id: int) -> Response:
     return FileResponse(path, media_type=row.get("mime") or "image/jpeg")
 
 
+@app.get("/api/photos/{uid}/image")
+def photo_image(uid: str) -> Response:
+    """按全局 uid 取照片（App 用 uid 认图，整数 id 只在服务器本机有效）。"""
+    from . import vision
+
+    row = repository.get_meal_image_by_uid(uid)
+    if not row:
+        raise HTTPException(404, "图片不存在")
+    path = vision.image_path(row["stored_name"])
+    if not path.exists():
+        raise HTTPException(404, "图片文件已丢失")
+    return FileResponse(
+        path, media_type=row.get("mime") or "image/jpeg",
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
+
+
 @app.post("/api/meals/analyze")
 def meals_analyze(payload: MealAnalyzePayload) -> dict:
     """识别图片并解析，只返回结果不入库——入不入库交给用户确认。
@@ -479,7 +529,9 @@ def meals_analyze(payload: MealAnalyzePayload) -> dict:
     """
     from . import vision
 
-    if payload.ids:
+    if payload.uids:
+        rows = [r for r in (repository.get_meal_image_by_uid(u) for u in payload.uids) if r]
+    elif payload.ids:
         rows = [row for row in (repository.get_meal_image(i) for i in payload.ids) if row]
     else:
         rows = repository.list_unanalyzed_meal_images(payload.date)
@@ -488,10 +540,11 @@ def meals_analyze(payload: MealAnalyzePayload) -> dict:
         return {"analyzed": [], "parsed": None, "warnings": ["没有待识别的图片"]}
 
     outcomes: list[dict] = []
-    texts: list[str] = []
+    parsed_parts: list[dict] = []
 
+    # 每张照片单独解析：日期和餐次来自这张照片自己的拍摄时间，不能拼成一段统一解析
     for row in rows:
-        result = vision.analyze(vision.image_path(row["stored_name"]))
+        result = vision.analyze(vision.image_path(row["stored_name"]), row.get("meal_type"))
         if result["error"]:
             repository.update_meal_image(
                 row["id"], status="failed", error=result["error"]
@@ -504,21 +557,49 @@ def meals_analyze(payload: MealAnalyzePayload) -> dict:
         repository.update_meal_image(
             row["id"], status="analyzed", result_text=result["text"], error=None
         )
-        texts.append(result["text"])
+        part = parser.parse(result["text"], default_date=row["date"])
+        for record in part["diet"]:
+            record["meal_type"] = record.get("meal_type") or row.get("meal_type")
+            record["photo_id"] = row["id"]
+            record["photo_uid"] = row.get("uid")
+        parsed_parts.append(part)
         outcomes.append(
-            {"id": row["id"], "original": row.get("original"), "ok": True,
-             "text": result["text"]}
+            {"id": row["id"], "uid": row.get("uid"), "original": row.get("original"),
+             "date": row["date"], "meal_type": row.get("meal_type"),
+             "taken_at": row.get("taken_at"), "ok": True, "text": result["text"]}
         )
 
-    if not texts:
+    if not parsed_parts:
         return {
             "analyzed": outcomes,
             "parsed": None,
             "warnings": ["这些图片都没能识别出内容，看下面的错误信息"],
         }
 
-    parsed = parser.parse(vision.merge_texts(texts), default_date=payload.date)
+    parsed = parser.merge_results(parsed_parts)
     return {"analyzed": outcomes, "parsed": parsed, "vision": config.vision_status()}
+
+
+# ---------------------------------------------------------------- 多端同步
+
+
+class SyncPushPayload(BaseModel):
+    changes: dict
+
+
+@app.get("/api/sync/pull")
+def sync_pull(since: int = 0) -> dict:
+    """取回服务器上 rev > since 的所有变更（含删除）。"""
+    return sync.pull(since)
+
+
+@app.post("/api/sync/push")
+def sync_push(payload: SyncPushPayload) -> dict:
+    """应用手机端的变更，按 updated_at 较晚者为准。"""
+    try:
+        return sync.push(payload.changes)
+    except sync.SyncError as error:
+        raise HTTPException(400, str(error)) from error
 
 
 class MealMarkPayload(BaseModel):
@@ -781,6 +862,7 @@ def memory_put(payload: MemoryPayload) -> dict:
 # 静态挂载必须放在所有 /api 路由之后，否则会抢占请求
 app.mount(
     "/",
-    StaticFiles(directory=str(config.STATIC_DIR), html=True),
+    # check_dir=False：没构建前端时服务器照样能起，只是首页 404（跑测试时就是这样）
+    StaticFiles(directory=str(config.STATIC_DIR), html=True, check_dir=False),
     name="static",
 )

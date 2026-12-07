@@ -1,0 +1,85 @@
+# Builds the signed Android APK and publishes it as a GitHub Release (tag v<versionName>).
+# Runs on pushes to main that touch the app, or by hand from the Actions tab.
+# Needs the repository secret ANDROID_KEYSTORE_BASE64: the release keystore, base64-encoded,
+# so every build is signed with the same key and installs over the previous one.
+name: Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - ".github/workflows/android.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Restore signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Repository secret ANDROID_KEYSTORE_BASE64 is missing (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > web/android/app/fitness-recorder-release.jks
+
+      - name: Build web app and copy it into Android
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          npx cap sync android
+
+      - name: Build APK
+        working-directory: web/android
+        env:
+          # Empty when the secrets are not set; build.gradle then falls back to its default
+          FITNESS_RECORDER_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          FITNESS_RECORDER_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+          VERSION=$(grep -oP 'versionName "\K[^"]+' app/build.gradle)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/fitness-recorder-v$VERSION.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fitness-recorder-v${{ env.VERSION }}
+          path: fitness-recorder-v${{ env.VERSION }}.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: 健身记录 v${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          files: fitness-recorder-v${{ env.VERSION }}.apk
+          make_latest: true
+          body: |
+            在手机上下载下面的 APK 安装即可。与 1.x 同一签名，可直接覆盖升级。
+            Download the APK below on the phone and install it; it upgrades 1.x in place.

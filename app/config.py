@@ -164,7 +164,8 @@ DB_PATH = _db_path if _db_path.is_absolute() else BASE_DIR / _db_path
 CHAT_HISTORY_DAYS = _int("CHAT_HISTORY_DAYS", 3)
 
 # 静态资源目录
-STATIC_DIR = BASE_DIR / "static"
+# 前端是 web/ 构建出的单页应用，手机 App 打包的也是同一份
+STATIC_DIR = BASE_DIR / "web" / "dist"
 
 
 def llm_configured() -> bool:

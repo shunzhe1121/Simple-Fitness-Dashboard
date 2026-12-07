@@ -33,18 +33,17 @@ Thumbs.db
 .idea/
 .vscode/
 
-# Capacitor / Android 构建产物（源码保留，产物排除）
-mobile/node_modules/
-mobile/npm-cache/
-mobile/android/.gradle/
-mobile/android/build/
-mobile/android/app/build/
-mobile/android/capacitor-cordova-android-plugins/build/
-mobile/android/app/src/main/assets/public/
+# 前端依赖与 Android 构建产物（web/android/.gitignore 另有细则）
+web/node_modules/
+web/*.tsbuildinfo
+web/android/local.properties
 
-# Release 签名密钥库（每个开发者/环境各自生成，不入库）
-mobile/android/app/*.jks
-mobile/android/app/*.keystore
+# Release 签名密钥库（不入库，每台机器自备）
+web/android/app/*.jks
+web/android/app/*.keystore
 
-# 注意：apk/ 目录是交付产物（现成安装包），需要纳入版本管理；
-# 只排除 mobile/ 构建目录内的中间 APK（已由上面的 app/build 覆盖）。
+# 安装包由 GitHub Actions 构建并发到 Releases；本地 build-apk.bat 的产物不入库
+apk/
+
+# 签名密钥的 base64 副本（只用来粘贴进 GitHub Secrets）
+web/android/app/keystore.base64.txt
