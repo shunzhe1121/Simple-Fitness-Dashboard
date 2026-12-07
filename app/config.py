@@ -134,7 +134,11 @@ def write_ai_settings(values: dict[str, str], updated_at: str | None = None) -> 
 
 def ai_settings() -> dict:
     """The AI settings in full, for devices that call the model themselves."""
-    return {"values": {key: globals()[key] for key in AI_KEYS}, "updated_at": AI_SETTINGS_UPDATED_AT}
+    values = {key: globals()[key] for key in AI_KEYS}
+    # Settings written by hand into .env (or before this field existed) have no timestamp: report the
+    # oldest possible one, so devices still take them but any edit made on a device wins.
+    stamp = AI_SETTINGS_UPDATED_AT or ("1970-01-01T00:00:00.000Z" if any(values.values()) else "")
+    return {"values": values, "updated_at": stamp}
 
 
 def editable_settings() -> dict[str, dict]:

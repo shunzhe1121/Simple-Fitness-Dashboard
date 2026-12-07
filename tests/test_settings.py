@@ -45,6 +45,10 @@ def test_ai_settings_sync_and_relay(fresh_db, tmp_path, monkeypatch):
     h = {"Authorization": "Bearer test-token"}
     with TestClient(app) as c:
         assert c.get("/api/settings/ai").status_code == 401
+        assert c.get("/api/settings/ai", headers=h).json()["updated_at"] == ""
+        # Keys typed into .env by hand carry no timestamp; devices must still pick them up
+        monkeypatch.setattr(config, "LLM_API_KEY", "sk-hand")
+        assert c.get("/api/settings/ai", headers=h).json()["updated_at"] == "1970-01-01T00:00:00.000Z"
         # A phone pushes an edit it made offline, with its own timestamp
         stamp = "2026-12-07T06:00:00.000Z"
         r = c.put("/api/settings", headers=h, json={"values": {"LLM_API_KEY": "sk-zz9", "LLM_BASE_URL": "https://m.example/v1", "LLM_MODEL": "m-vl"}, "updated_at": stamp})
