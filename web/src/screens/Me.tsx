@@ -607,7 +607,11 @@ function ChatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
       .then((r) => setPending(r.pending))
       .catch(() => {})
   }, [open])
-  useEffect(() => end.current?.scrollIntoView({ block: 'end' }), [msgs, pending, busy])
+  // Block body on purpose: newer Chrome returns a Promise from scrollIntoView, and React would call
+  // whatever an effect returns as its cleanup ("is not a function")
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: 'end' })
+  }, [msgs, pending, busy])
 
   const send = async () => {
     const message = text.trim()

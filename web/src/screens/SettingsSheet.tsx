@@ -18,7 +18,8 @@ interface Preset {
 }
 const LLM_PRESETS: Preset[] = [
   { label: '小米 MiMo', url: 'https://api.xiaomimimo.com/v1', model: 'mimo-v2.6-flash' },
-  { label: 'DeepSeek', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  // deepseek-flash (V4.1 Flash) reads images too, so one model covers chat, reports and photos
+  { label: 'DeepSeek', url: 'https://api.deepseek.com/v1', model: 'deepseek-flash' },
   { label: '硅基流动', url: 'https://api.siliconflow.cn/v1', model: '' },
   { label: '豆包', url: 'https://ark.cn-beijing.volces.com/api/v3', model: '' },
 ]
@@ -113,7 +114,7 @@ export function SettingsSheet({ open, onClose, onSaved }: { open: boolean; onClo
             <Field label="接口地址">
               <input className={cx(inputCls, 'num text-[14px]')} value={value('LLM_BASE_URL')} placeholder="https://…/v1" onChange={(e) => set('LLM_BASE_URL', e.target.value)} />
             </Field>
-            <Field label="模型" hint="拍照识别要用能看图的模型（比如 mimo-v2.6-flash）；不能看图的话，在下面单独配一个识图模型">
+            <Field label="模型" hint="拍照识别要用能看图的模型（比如 deepseek-flash、mimo-v2.6-flash）；不能看图的话，在下面单独配一个识图模型">
               <input className={cx(inputCls, 'num text-[14px]')} value={value('LLM_MODEL')} onChange={(e) => set('LLM_MODEL', e.target.value)} />
             </Field>
           </Section>
