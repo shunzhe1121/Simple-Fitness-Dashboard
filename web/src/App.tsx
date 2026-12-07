@@ -154,14 +154,7 @@ function NavButton({ active, label, icon: Icon, onClick }: { active: boolean; la
   )
 }
 
-export function Logo({ size = 22 }: { size?: number }) {
-  // The end of a loaded barbell: three plates in the nutrient colors
-  return (
-    <span className="inline-flex items-center gap-[2px]" style={{ height: size }} aria-hidden="true">
-      <i className="block h-[3px] w-[5px] rounded-sm bg-ink-3" />
-      <i className="block w-[4px] rounded-[1.5px] bg-protein" style={{ height: size }} />
-      <i className="block w-[4px] rounded-[1.5px] bg-carbs" style={{ height: size * 0.8 }} />
-      <i className="block w-[4px] rounded-[1.5px] bg-fat" style={{ height: size * 0.62 }} />
-    </span>
-  )
+export function Logo({ size = 26 }: { size?: number }) {
+  // Same artwork as the launcher icon: a glass leaf with a pulse line
+  return <img src="./icon-192.png" width={size} height={size} alt="" aria-hidden="true" className="block shrink-0" />
 }
