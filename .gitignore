@@ -34,7 +34,7 @@ Thumbs.db
 .vscode/
 
 # 前端依赖与 Android 构建产物（web/android/.gitignore 另有细则）
-web/node_modules/
+web/node_modules
 web/*.tsbuildinfo
 web/android/local.properties
 

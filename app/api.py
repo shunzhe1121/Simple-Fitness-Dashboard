@@ -785,6 +785,38 @@ class MemoryPayload(BaseModel):
     profile: str
 
 
+class SettingsPayload(BaseModel):
+    # Keys that are absent stay as they are; an empty string clears the value
+    values: dict[str, str]
+
+
+@app.get("/api/settings")
+def get_settings() -> dict:
+    return {"settings": config.editable_settings()}
+
+
+@app.put("/api/settings")
+def put_settings(payload: SettingsPayload, request: Request) -> dict:
+    # Writing API keys over the network needs the access token; with the token switched off
+    # only this machine may change them.
+    host = request.client.host if request.client else ""
+    if not config.access_enabled() and host not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(403, "访问令牌已关闭，只能在电脑本机修改设置")
+    unknown = sorted(set(payload.values) - set(config.EDITABLE))
+    if unknown:
+        raise HTTPException(400, f"不能修改：{', '.join(unknown)}")
+    values = {k: v.strip() for k, v in payload.values.items()}
+    if "GARMIN_EMAIL" in values and values["GARMIN_EMAIL"] != config.GARMIN_EMAIL:
+        from . import garmin
+
+        garmin.forget_session()
+    try:
+        config.write_env(values)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"settings": config.editable_settings(), "llm": config.llm_status(), "vision": config.vision_status()}
+
+
 @app.get("/api/garmin/status")
 def garmin_status() -> dict:
     return {

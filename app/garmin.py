@@ -33,6 +33,14 @@ def _client():
     return garth.client
 
 
+def forget_session() -> None:
+    """Drop the cached login (used when the account changes in settings)."""
+    if TOKEN_DIR.exists():
+        for f in TOKEN_DIR.iterdir():
+            if f.is_file():
+                f.unlink()
+
+
 def _resume_or_login(email: str, password: str, domain: str = "garmin.cn") -> None:
     """优先用本地 token 恢复会话，失败再账密登录并缓存 token。
 

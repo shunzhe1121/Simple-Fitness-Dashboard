@@ -57,6 +57,7 @@ Open http://127.0.0.1:8000 (on Windows, `start.bat` does the same).
 - **Today**: week strip, calories left, a meal-segmented budget bar, macros, and a photo timeline by meal.
 - **Log a meal** (the camera button): pick a batch of photos; each is filed by the time it was taken (EXIF) into the right day and meal, recognised on the PC, then reviewed and confirmed by day. Or type: matches come from your own food history, offline and free.
 - **Log**, **Trends** (7/30/90 days), and **Me** (goals, pairing, Garmin, AI reports, assistant, theme, export).
+- **AI & watch settings** (under Me): pick a provider, paste the API key, set the Garmin account, from the PC or the phone. Values are written to the PC's `.env` and apply at once; keys are write-only.
 
 ### Pairing the phone
 

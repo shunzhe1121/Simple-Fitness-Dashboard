@@ -9,9 +9,10 @@ import { useGoals, useProfile, useSync } from '../lib/hooks'
 import { resetAndResync, syncNow } from '../lib/sync'
 import { useTheme, type ThemePref } from '../lib/theme'
 import type { GoalsRow, ProfileRow } from '../lib/types'
-import { IconChat, IconChevron, IconDoc, IconLink, IconMoon, IconSun, IconSync, IconWatch } from '../ui/icons'
+import { IconChat, IconChevron, IconDoc, IconLink, IconMoon, IconSpark, IconSun, IconSync, IconWatch } from '../ui/icons'
 import { Button, Card, CommitButton, Empty, Field, NumberInput, Segmented, Sheet, cx, fmt, inputCls, toast } from '../ui/kit'
 import { SyncChip } from '../ui/SyncChip'
+import { SettingsSheet } from './SettingsSheet'
 
 interface Meta {
   today: string
@@ -37,12 +38,13 @@ function useMeta() {
   return meta
 }
 
-type Open = null | 'goals' | 'calc' | 'pair' | 'reports' | 'chat'
+type Open = null | 'goals' | 'calc' | 'pair' | 'reports' | 'chat' | 'settings'
 
 export function Me() {
   const goals = useGoals()
   const meta = useMeta()
   const [open, setOpen] = useState<Open>(null)
+  const [settingsVersion, setSettingsVersion] = useState(0)
   const close = () => setOpen(null)
 
   return (
@@ -59,7 +61,8 @@ export function Me() {
           <Card className="overflow-hidden">
             <Row icon={<IconChat size={20} />} title="健身助手" note="用一句话记录、查询、调整计划" onClick={() => setOpen('chat')} disabled={!hasServer()} />
             <Row icon={<IconDoc size={20} />} title="AI 日报" note="每天的饮食与训练点评" onClick={() => setOpen('reports')} disabled={!hasServer()} />
-            <GarminRow />
+            <GarminRow version={settingsVersion} />
+            <Row icon={<IconSpark size={20} />} title="AI 与手表设置" note="API Key、模型、佳明账号，保存在电脑上" onClick={() => setOpen('settings')} disabled={!hasServer()} />
           </Card>
           <ThemeCard />
           <DataCard />
@@ -71,6 +74,7 @@ export function Me() {
       <PairSheet open={open === 'pair'} onClose={close} meta={meta} />
       <ReportsSheet open={open === 'reports'} onClose={close} />
       <ChatSheet open={open === 'chat'} onClose={close} />
+      <SettingsSheet open={open === 'settings'} onClose={close} onSaved={() => setSettingsVersion((v) => v + 1)} />
     </div>
   )
 }
@@ -446,17 +450,22 @@ function PhonePair({ onDone }: { onDone: () => void }) {
 
 // ---------------------------------------------------------------- Garmin
 
-function GarminRow() {
-  const [status, setStatus] = useState<{ configured: boolean; last_sync: string | null } | null>(null)
+interface GarminStatus {
+  configured: boolean
+  last_sync: { date: string; synced_at: string } | null
+}
+
+function GarminRow({ version }: { version: number }) {
+  const [status, setStatus] = useState<GarminStatus | null>(null)
   const [busy, setBusy] = useState(false)
   const sync = useSync()
   useEffect(() => {
     if (!hasServer()) return
-    api<{ configured: boolean; last_sync: string | null }>('/api/garmin/status')
+    api<GarminStatus>('/api/garmin/status')
       .then(setStatus)
       .catch(() => setStatus(null))
-  }, [sync.lastSyncAt])
-  const note = !hasServer() ? '需要连接电脑' : !status ? '…' : !status.configured ? '在电脑的 .env 里填佳明账号后可用' : status.last_sync ? `上次同步 ${status.last_sync.slice(0, 16)}` : '还没同步过'
+  }, [sync.lastSyncAt, version])
+  const note = !hasServer() ? '需要连接电脑' : !status ? '…' : !status.configured ? '在下面的「AI 与手表设置」里填佳明账号' : status.last_sync ? `同步到 ${monthDay(status.last_sync.date)} · ${status.last_sync.synced_at.slice(5, 16)}` : '还没同步过'
   return (
     <Row
       icon={<IconWatch size={20} />}

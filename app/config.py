@@ -15,7 +15,8 @@ from dotenv import load_dotenv
 # 项目根目录（app/ 的上一层）
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-load_dotenv(BASE_DIR / ".env")
+ENV_PATH = BASE_DIR / ".env"
+load_dotenv(ENV_PATH)
 
 
 def _text(key: str, default: str = "") -> str:
@@ -69,25 +70,59 @@ def ensure_access_token() -> str:
         return ACCESS_TOKEN
 
     token = secrets.token_urlsafe(24)
-    env_path = BASE_DIR / ".env"
     try:
-        text = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
-        if text and not text.endswith("\n"):
-            text += "\n"
-        if text:
-            text += "\n"
-        text += (
-            "# 公网访问令牌（自动生成，勿外泄）。\n"
-            "# 手机第一次用 地址/?k=令牌 打开一次，之后靠 cookie 免输。\n"
-            f"ACCESS_TOKEN={token}\n"
-        )
-        env_path.write_text(text, encoding="utf-8")
+        write_env({"ACCESS_TOKEN": token})
     except OSError:
         # 写不进去也不影响本次运行，下次启动会再生成一个
-        pass
-
-    ACCESS_TOKEN = token
+        ACCESS_TOKEN = token
     return token
+
+
+# ---- 在 App 里改的配置（API 与佳明账号）----
+# 键 → 是否是密钥。密钥只写不读：接口只返回「有没有设置」和末四位。
+EDITABLE: dict[str, bool] = {
+    "LLM_API_KEY": True,
+    "LLM_BASE_URL": False,
+    "LLM_MODEL": False,
+    "VISION_API_KEY": True,
+    "VISION_BASE_URL": False,
+    "VISION_MODEL": False,
+    "GARMIN_EMAIL": False,
+    "GARMIN_PASSWORD": True,
+}
+
+
+def write_env(values: dict[str, str]) -> None:
+    """把若干键写进 .env（已有的行原地替换，没有的追加），并立即在本进程生效。
+
+    .env 是这些配置的唯一来源；改完不用重启服务。
+    """
+    for key, value in values.items():
+        if "\n" in value or "\r" in value:
+            raise ValueError(f"{key} 不能包含换行")
+    lines = ENV_PATH.read_text(encoding="utf-8").splitlines() if ENV_PATH.exists() else []
+    pending = dict(values)
+    for i, line in enumerate(lines):
+        key = line.split("=", 1)[0].strip()
+        if "=" in line and not line.lstrip().startswith("#") and key in pending:
+            lines[i] = f"{key}={pending.pop(key)}"
+    if pending:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines += [f"{key}={value}" for key, value in pending.items()]
+    ENV_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for key, value in values.items():
+        os.environ[key] = value
+        globals()[key] = value.strip()
+
+
+def editable_settings() -> dict[str, dict]:
+    """给设置页看的当前值；密钥只给是否设置与末四位。"""
+    out: dict[str, dict] = {}
+    for key, hidden in EDITABLE.items():
+        value = globals()[key]
+        out[key] = {"set": bool(value), "hint": value[-4:] if value else ""} if hidden else {"value": value}
+    return out
 
 
 def access_enabled() -> bool:

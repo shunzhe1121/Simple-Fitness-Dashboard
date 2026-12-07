@@ -11,6 +11,7 @@ import { cx, toast, Toaster } from './ui/kit'
 import { AddSheet } from './screens/AddSheet'
 import { Log } from './screens/Log'
 import { Me } from './screens/Me'
+import { ErrorBoundary } from './ui/ErrorBoundary'
 import { Review } from './screens/Review'
 import { Today } from './screens/Today'
 
@@ -102,15 +103,18 @@ export default function App() {
       </nav>
 
       <main className="relative min-w-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(88px+env(safe-area-inset-bottom))] md:pb-10">
-        {route === 'today' && <Today onAdd={() => setAdding(true)} />}
-        {route === 'log' && <Log />}
-        {route === 'trends' && (
-          <Suspense fallback={null}>
-            <Trends />
-          </Suspense>
-        )}
-        {route === 'me' && <Me />}
-        {route === 'review' && <Review onPickMore={pickPhotos} />}
+        {/* Keyed by route, so leaving a screen that crashed clears the error */}
+        <ErrorBoundary key={route}>
+          {route === 'today' && <Today onAdd={() => setAdding(true)} />}
+          {route === 'log' && <Log />}
+          {route === 'trends' && (
+            <Suspense fallback={null}>
+              <Trends />
+            </Suspense>
+          )}
+          {route === 'me' && <Me />}
+          {route === 'review' && <Review onPickMore={pickPhotos} />}
+        </ErrorBoundary>
       </main>
 
       {/* Bottom bar on phones, with the add button in the middle */}
