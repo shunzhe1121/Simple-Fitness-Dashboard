@@ -190,7 +190,9 @@ export function Sheet({ open, onClose, title, children, footer }: { open: boolea
 
 export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   return (
-    <label className="grid gap-1.5 text-[13px] text-ink-2">
+    // content-start: in a two-column form the row is as tall as the taller field (e.g. one with a hint);
+    // without it the shorter field's rows stretch and its control drifts down out of line
+    <label className="grid content-start gap-1.5 text-[13px] text-ink-2">
       <span>{label}</span>
       {children}
       {hint && <span className="text-[12px] text-ink-3">{hint}</span>}
@@ -215,10 +217,14 @@ export function NumberInput({ value, onChange, step = 1, placeholder }: { value:
   )
 }
 
-export function Segmented<T extends string>({ options, value, onChange, label }: { options: { value: T; label: string }[]; value: T; onChange: (v: T) => void; label: string }) {
+/**
+ * fill: span the full width with equal segments at input height (h-12), so it lines up with
+ * the text inputs beside it in a form grid. Without it the control hugs its labels.
+ */
+export function Segmented<T extends string>({ options, value, onChange, label, fill }: { options: { value: T; label: string }[]; value: T; onChange: (v: T) => void; label: string; fill?: boolean }) {
   const id = useId()
   return (
-    <div role="radiogroup" aria-label={label} className="relative inline-flex rounded-[14px] bg-sunken p-1">
+    <div role="radiogroup" aria-label={label} className={cx('relative rounded-[14px] bg-sunken p-1', fill ? 'flex w-full' : 'inline-flex justify-self-start')}>
       {options.map((o) => (
         <button
           key={o.value}
@@ -226,7 +232,7 @@ export function Segmented<T extends string>({ options, value, onChange, label }:
           role="radio"
           aria-checked={value === o.value}
           onClick={() => onChange(o.value)}
-          className={cx('relative z-10 h-9 rounded-[10px] px-3.5 text-[14px] transition-colors', value === o.value ? 'font-semibold text-ink' : 'text-ink-2')}
+          className={cx('relative z-10 rounded-[10px] px-3.5 text-[14px] transition-colors', fill ? 'h-10 flex-1' : 'h-9', value === o.value ? 'font-semibold text-ink' : 'text-ink-2')}
         >
           {value === o.value && <motion.span layoutId={`seg-${id}`} className="absolute inset-0 -z-10 rounded-[10px] bg-raised shadow-sm" transition={{ type: 'spring', stiffness: 500, damping: 40 }} />}
           {o.label}

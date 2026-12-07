@@ -42,7 +42,7 @@ export function FoodSheet({
       }
     >
       <div className="grid gap-4">
-        <Segmented label="餐次" options={MEALS.map((m) => ({ value: m, label: m }))} value={d.meal_type ?? MEALS[0]} onChange={(m) => set({ meal_type: m })} />
+        <Segmented fill label="餐次" options={MEALS.map((m) => ({ value: m, label: m }))} value={d.meal_type ?? MEALS[0]} onChange={(m) => set({ meal_type: m })} />
         <Field label="吃了什么">
           <input className={inputCls} value={d.food_name} onChange={(e) => set({ food_name: e.target.value })} placeholder="清汤牛肉面" />
         </Field>

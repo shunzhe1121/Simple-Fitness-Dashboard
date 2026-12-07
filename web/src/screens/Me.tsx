@@ -243,6 +243,7 @@ function CalcSheet({ open, onClose, meta, goals }: { open: boolean; onClose: () 
           </Field>
           <Field label="性别">
             <Segmented
+              fill
               label="性别"
               options={[
                 { value: 'male', label: '男' },
