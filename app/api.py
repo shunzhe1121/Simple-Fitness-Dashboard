@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import threading
 from typing import Any, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -425,6 +426,8 @@ async def meals_upload(
     date: Optional[str] = Form(None),
     taken_at: Optional[list[str]] = Form(None),
     uid: Optional[list[str]] = Form(None),
+    origin: Optional[list[str]] = Form(None),
+    fingerprint: Optional[list[str]] = Form(None),
 ) -> dict:
     """上传一张或多张餐食照片。原图压缩后落盘，单张失败不影响其余。
 
@@ -432,6 +435,7 @@ async def meals_upload(
     taken_at（客户端读好的拍摄时间，与 files 一一对应）> 照片 EXIF > date 参数 > 今天。
     手机端压缩时会丢 EXIF，所以由它先读出时间再随 taken_at 一起传。
     uid 同样与 files 一一对应，是手机端给这张图的全局 ID，用于同步认图。
+    origin、fingerprint 也一一对应：添加这张图的设备，和原图的内容指纹（去重用）。
     """
     from . import vision
 
@@ -469,6 +473,8 @@ async def meals_upload(
                 taken_at=shot_at,
                 meal_type=vision.meal_type_for(shot_at),
                 uid=photo_uid,
+                origin=(origin[index] if origin and index < len(origin) else None) or None,
+                fingerprint=(fingerprint[index] if fingerprint and index < len(fingerprint) else None) or None,
             )
             row["bytes"] = stored["bytes"]
             saved.append(row)
@@ -521,6 +527,24 @@ def photo_image(uid: str) -> Response:
     )
 
 
+_analyze_locks: dict[int, threading.Lock] = {}
+_analyze_locks_guard = threading.Lock()
+
+
+def _analyze_once(row: dict) -> dict:
+    """Call the vision model for a photo at most once: a second request for the same photo
+    (another device, a retry) waits for the first and reuses its stored result."""
+    from . import vision
+
+    with _analyze_locks_guard:
+        lock = _analyze_locks.setdefault(row["id"], threading.Lock())
+    with lock:
+        current = repository.get_meal_image(row["id"]) or row
+        if current.get("status") in ("analyzed", "imported") and current.get("result_text"):
+            return {"error": None, "text": current["result_text"]}
+        return vision.analyze(vision.image_path(row["stored_name"]), row.get("meal_type"))
+
+
 @app.post("/api/meals/analyze")
 def meals_analyze(payload: MealAnalyzePayload) -> dict:
     """识别图片并解析，只返回结果不入库——入不入库交给用户确认。
@@ -544,7 +568,7 @@ def meals_analyze(payload: MealAnalyzePayload) -> dict:
 
     # 每张照片单独解析：日期和餐次来自这张照片自己的拍摄时间，不能拼成一段统一解析
     for row in rows:
-        result = vision.analyze(vision.image_path(row["stored_name"]), row.get("meal_type"))
+        result = _analyze_once(row)
         if result["error"]:
             repository.update_meal_image(
                 row["id"], status="failed", error=result["error"]

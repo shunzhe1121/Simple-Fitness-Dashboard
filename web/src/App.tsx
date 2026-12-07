@@ -4,6 +4,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { isNative, loadConnection, parsePairLink, setConnection } from './lib/api'
 import { go, useRoute, type Route } from './lib/router'
 import { resetAndResync, startSync } from './lib/sync'
+import { deviceId } from './lib/device'
 import { queuePhotos } from './lib/photos'
 import { handleBack } from './ui/back'
 import { IconCamera, IconList, IconToday, IconTrend, IconUser } from './ui/icons'
@@ -33,7 +34,7 @@ export default function App() {
 
   useEffect(() => {
     let stop: (() => void) | undefined
-    loadConnection().then(() => {
+    Promise.all([loadConnection(), deviceId()]).then(() => {
       setReady(true)
       stop = startSync()
     })
@@ -67,7 +68,8 @@ export default function App() {
     if (fileInput.current) fileInput.current.value = ''
     setAdding(false)
     try {
-      await queuePhotos(list)
+      const { skipped } = await queuePhotos(list)
+      if (skipped) toast.ok(skipped === list.length ? '这些照片之前都加过了' : `${skipped} 张之前加过，已跳过`)
       go('review')
     } catch (e) {
       toast.error((e as Error).message)

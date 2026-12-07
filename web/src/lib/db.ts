@@ -27,6 +27,7 @@ class LocalDB extends Dexie {
       settings: 'uid, dirty',
       kv: 'key',
     })
+    this.version(2).stores({ photos: 'uid, date, status, dirty, fingerprint' })
   }
 }
 

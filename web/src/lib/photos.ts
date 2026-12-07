@@ -4,7 +4,8 @@
 
 import exifr from 'exifr'
 import { localIso } from './dates'
-import { db, newUid, nowUtc, localStamp } from './db'
+import { alive, db, newUid, nowUtc, localStamp } from './db'
+import { deviceId } from './device'
 import { mealTypeFor } from './rules'
 import type { PhotoRow } from './types'
 
@@ -37,10 +38,41 @@ async function resize(file: Blob, side: number, quality: number): Promise<Blob> 
   )
 }
 
-/** Store picked files locally as queued photos. Returns the new rows, oldest first. */
-export async function queuePhotos(files: File[]): Promise<PhotoRow[]> {
+/**
+ * Size plus a 53-bit hash of the file's bytes. Plain JS on purpose: crypto.subtle is missing on
+ * plain-http LAN pages, and at personal scale a 53-bit hash will not collide.
+ */
+export async function fingerprintOf(file: Blob): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < bytes.length; i++) {
+    h1 = Math.imul(h1 ^ bytes[i], 2654435761)
+    h2 = Math.imul(h2 ^ bytes[i], 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  const hash = 4294967296 * (2097151 & h2) + (h1 >>> 0)
+  return `${file.size}-${hash.toString(16)}`
+}
+
+/**
+ * Store picked files locally as queued photos, oldest first. A picture that was added before
+ * (on any device, once synced) or twice in the same pick is skipped.
+ */
+export async function queuePhotos(files: File[]): Promise<{ added: PhotoRow[]; skipped: number }> {
   const rows: PhotoRow[] = []
+  const origin = await deviceId()
+  const seen = new Set<string>()
+  let skipped = 0
   for (const file of files) {
+    const fingerprint = await fingerprintOf(file)
+    const earlier = alive(await db.photos.where('fingerprint').equals(fingerprint).toArray())
+    if (seen.has(fingerprint) || earlier.length) {
+      skipped++
+      continue
+    }
+    seen.add(fingerprint)
     const taken_at = await readTakenAt(file)
     const [blob, thumb] = await Promise.all([resize(file, MAX_SIDE, 0.85), resize(file, THUMB_SIDE, 0.8)])
     rows.push({
@@ -50,6 +82,8 @@ export async function queuePhotos(files: File[]): Promise<PhotoRow[]> {
       meal_type: mealTypeFor(taken_at),
       original: file.name,
       status: 'queued',
+      origin,
+      fingerprint,
       blob,
       thumb,
       created_at: localStamp(),
@@ -59,5 +93,5 @@ export async function queuePhotos(files: File[]): Promise<PhotoRow[]> {
   }
   rows.sort((a, b) => (a.taken_at! < b.taken_at! ? -1 : 1))
   await db.photos.bulkPut(rows)
-  return rows
+  return { added: rows, skipped }
 }

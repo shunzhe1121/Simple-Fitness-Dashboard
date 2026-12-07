@@ -63,6 +63,10 @@ export interface PhotoRow extends SyncMeta {
   status: PhotoStatus
   result_text?: string | null
   error?: string | null
+  /** The device that added the photo; only it sends the photo for recognition. */
+  origin?: string | null
+  /** Size + content hash of the original file, to refuse the same picture twice. */
+  fingerprint?: string | null
   /** Local-only: compressed image waiting for upload, and a small preview kept for offline viewing. */
   blob?: Blob | null
   thumb?: Blob | null
@@ -94,6 +98,8 @@ export type SyncKind = RecordKind | 'meal_photo' | 'profile' | 'goals'
 
 /** A food the parser or the recogniser proposes, before it becomes a DietRow. */
 export interface DietDraft {
+  /** Set for items recognised from a photo: derived from the photo, so recording it twice overwrites instead of duplicating. */
+  uid?: string
   date: string
   meal_type?: string | null
   food_name: string

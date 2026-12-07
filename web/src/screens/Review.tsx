@@ -1,11 +1,15 @@
 // Check a batch of photos before they become diet records.
 // Photos are already filed by when they were taken; recognition runs on the PC, one photo at a time,
 // so each photo keeps its own day and meal. Nothing is recorded until "记下" is pressed.
+// No duplicates across devices: only the device that added a photo sends it for recognition (others
+// wait for the result through sync), and items from a photo get ids derived from the photo, so
+// recording the same photo on two devices writes the same rows.
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, hasServer } from '../lib/api'
 import { clock, monthDay, weekday } from '../lib/dates'
-import { remove, save } from '../lib/db'
+import { db, remove, save } from '../lib/db'
+import { knownDeviceId } from '../lib/device'
 import { useOpenPhotos, useSync } from '../lib/hooks'
 import { dateStore, go } from '../lib/router'
 import { mealOrder } from '../lib/rules'
@@ -16,7 +20,7 @@ import { PhotoImg } from '../ui/PhotoImg'
 import { Check, CommitButton, Empty, cx, fmt, toast } from '../ui/kit'
 import { FoodSheet } from './FoodSheet'
 
-type Phase = 'waiting' | 'recognizing' | 'ready' | 'failed'
+type Phase = 'waiting' | 'elsewhere' | 'recognizing' | 'ready' | 'failed'
 
 interface AnalyzeResponse {
   analyzed: { uid: string; ok: boolean; error?: string }[]
@@ -32,6 +36,7 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [editing, setEditing] = useState<{ photo: string; index: number | null } | null>(null)
+  const [takenOver, setTakenOver] = useState<Set<string>>(new Set())
   const started = useRef(new Set<string>())
   const mounted = useRef(true)
   useEffect(
@@ -49,7 +54,14 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
   // Recognise uploaded photos, two at a time
   useEffect(() => {
     if (!photos) return
-    const todo = photos.filter((p) => p.status !== 'queued' && !started.current.has(p.uid))
+    const me = knownDeviceId()
+    const hasResult = (p: PhotoRow) => p.status === 'analyzed' && !!p.result_text
+    // Mine (or added before devices were told apart, or taken over): recognise. Someone else's: wait for its result.
+    const mine = (p: PhotoRow) => !p.origin || p.origin === me || takenOver.has(p.uid)
+    const fresh = photos.filter((p) => p.status !== 'queued' && !started.current.has(p.uid))
+    const todo = fresh.filter((p) => hasResult(p) || mine(p))
+    const others = fresh.filter((p) => !hasResult(p) && !mine(p))
+    if (others.length) setPhase((s) => ({ ...s, ...Object.fromEntries(others.filter((p) => !s[p.uid]).map((p) => [p.uid, 'elsewhere' as Phase])) }))
     if (!todo.length) return
     todo.forEach((p) => started.current.add(p.uid))
     // Results are kept even if the photo list refreshes mid-way (a pull after recognition does that)
@@ -67,7 +79,7 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
           items = res.parsed?.diet ?? []
         }
         if (!mounted.current) return
-        const filed = items.map((d) => ({ ...d, date: p.date, meal_type: d.meal_type ?? p.meal_type, photo_uid: p.uid, source: 'photo' }))
+        const filed = items.map((d, i) => ({ ...d, uid: `${p.uid}-${i}`, date: p.date, meal_type: d.meal_type ?? p.meal_type, photo_uid: p.uid, source: 'photo' }))
         setDrafts((s) => ({ ...s, [p.uid]: filed }))
         setPhase((s) => ({ ...s, [p.uid]: filed.length ? 'ready' : 'failed' }))
         if (!filed.length) setErrors((s) => ({ ...s, [p.uid]: '没认出食物，可以手动填' }))
@@ -86,7 +98,7 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
       }
       await Promise.all([worker(), worker()])
     })()
-  }, [photos])
+  }, [photos, takenOver])
 
   const days = useMemo(() => {
     const by = new Map<string, PhotoRow[]>()
@@ -116,13 +128,23 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
   const waiting = (photos ?? []).filter((p) => p.status === 'queued').length
 
   const commit = async () => {
+    let count = 0
+    let already = 0
     for (const uid of picked) {
-      for (const d of drafts[uid] ?? []) await save<DietRow>('diet', d)
-      const p = photos?.find((x) => x.uid === uid)
-      if (p) await save<PhotoRow>('photos', { ...p, status: 'imported' })
+      // Read the photo fresh: another device may have recorded it since this screen opened
+      const current = await db.photos.get(uid)
+      if (!current || current.deleted_at || current.status === 'imported') {
+        already++
+        continue
+      }
+      for (const d of drafts[uid] ?? []) {
+        await save<DietRow>('diet', d)
+        count++
+      }
+      await save<PhotoRow>('photos', { ...current, status: 'imported' })
     }
     const lastDay = [...picked].map((uid) => photos?.find((p) => p.uid === uid)?.date).sort().pop()
-    toast.ok(`已记下 ${chosen.length} 条`)
+    toast.ok(already ? `已记下 ${count} 条；${already} 张在另一台设备上记过了` : `已记下 ${count} 条`)
     setTimeout(() => {
       if (lastDay) dateStore.set(lastDay)
       go('today')
@@ -192,6 +214,7 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
                     picked={picked.has(p.uid)}
                     onToggle={() => toggle(p.uid)}
                     onEdit={(index) => setEditing({ photo: p.uid, index })}
+                    onTakeOver={() => setTakenOver((s) => new Set(s).add(p.uid))}
                     onDiscard={async () => {
                       await remove('photos', p.uid)
                       setPicked((s) => {
@@ -242,7 +265,7 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
           setDrafts((s) => {
             const list = [...(s[photo] ?? [])]
             if (index === null) list.push({ ...d, photo_uid: photo })
-            else list[index] = d
+            else list[index] = { ...list[index], ...d } // keep uid, date, meal and photo link
             return { ...s, [photo]: list }
           })
           setPhase((s) => ({ ...s, [photo]: 'ready' }))
@@ -271,6 +294,7 @@ function PhotoCard({
   picked,
   onToggle,
   onEdit,
+  onTakeOver,
   onDiscard,
 }: {
   photo: PhotoRow
@@ -280,6 +304,7 @@ function PhotoCard({
   picked: boolean
   onToggle: () => void
   onEdit: (index: number | null) => void
+  onTakeOver: () => void
   onDiscard: () => void
 }) {
   const kcal = items.reduce((s, d) => s + (d.calories ?? 0), 0)
@@ -313,6 +338,14 @@ function PhotoCard({
       </div>
       <div className="px-3 pb-2 pt-1">
         {phase === 'waiting' && <p className="py-2 text-[13px] text-ink-3">等电脑在线后识别</p>}
+        {phase === 'elsewhere' && (
+          <p className="flex items-center gap-2 py-2 text-[13px] text-ink-3">
+            <span className="flex-1">在添加它的那台设备上识别，结果会同步过来</span>
+            <button type="button" onClick={onTakeOver} className="h-8 shrink-0 rounded-full bg-sunken px-3 text-[12px] font-semibold text-ink-2">
+              在这台识别
+            </button>
+          </p>
+        )}
         {phase === 'recognizing' && <p className="py-2 text-[13px] text-ink-3">正在识别…</p>}
         {phase === 'failed' && !items.length && <p className="py-2 text-[13px] text-warn">{error ?? '没认出来'}</p>}
         <ul>

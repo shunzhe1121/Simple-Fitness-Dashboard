@@ -834,13 +834,15 @@ def add_meal_image(
     taken_at: str | None = None,
     meal_type: str | None = None,
     uid: str | None = None,
+    origin: str | None = None,
+    fingerprint: str | None = None,
 ) -> dict:
     """登记一张已落盘的餐食图片。uid 由手机端给出时沿用，便于两端认出同一张图。"""
     record_id = db.execute(
         "INSERT INTO meal_images "
-        "(date, original, stored_name, mime, status, taken_at, meal_type, uid, created_at) "
-        "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
-        (day, original, stored_name, mime, taken_at, meal_type, uid, utils.now_str()),
+        "(date, original, stored_name, mime, status, taken_at, meal_type, uid, origin, fingerprint, created_at) "
+        "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
+        (day, original, stored_name, mime, taken_at, meal_type, uid, origin, fingerprint, utils.now_str()),
     )
     return get_meal_image(record_id) or {}
 

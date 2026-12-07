@@ -190,6 +190,9 @@ _MIGRATIONS: list[tuple[str, str]] = [
     ("meal_images", "meal_type TEXT"),
     # 从照片识别出来的饮食记录指回那张照片，今日时间线用它显示缩略图
     ("diet_records", "photo_uid TEXT"),
+    # 去重：origin 是添加这张照片的设备（只有它负责识别），fingerprint 是原图内容指纹（同一张图不收第二次）
+    ("meal_images", "origin TEXT"),
+    ("meal_images", "fingerprint TEXT"),
 ]
 
 # ---------------------------------------------------------------- 多端同步

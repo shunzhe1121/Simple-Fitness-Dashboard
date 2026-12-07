@@ -54,6 +54,8 @@ async function uploadQueuedPhotos(): Promise<void> {
     form.append('files', photo.blob, photo.original || `${photo.uid}.jpg`)
     form.append('uid', photo.uid)
     if (photo.taken_at) form.append('taken_at', photo.taken_at)
+    if (photo.origin) form.append('origin', photo.origin)
+    if (photo.fingerprint) form.append('fingerprint', photo.fingerprint)
     form.append('date', photo.date)
     await api('/api/meals/upload', { method: 'POST', body: form, timeoutMs: 60000 })
     // The server now holds the image; keep only the thumbnail here. The server row arrives with the next pull.
