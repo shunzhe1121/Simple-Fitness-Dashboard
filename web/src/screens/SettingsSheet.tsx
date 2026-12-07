@@ -1,16 +1,14 @@
-// AI model and Garmin account, edited from any paired device and saved into the PC's .env.
+// AI model and Garmin account.
+// The AI settings live on this device (the phone calls the model itself) and sync with the PC; the
+// Garmin account is only used by the PC, so it is saved there and needs the PC to be reachable.
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { ApiError, api } from '../lib/api'
-import { CommitButton, Empty, Field, Sheet, cx, inputCls, toast } from '../ui/kit'
+import { AI_KEYS, getAiSettings, setAiSettings, type AiKey, type AiValues } from '../lib/ai'
+import { ApiError, api, hasServer } from '../lib/api'
+import { syncNow } from '../lib/sync'
+import { CommitButton, Field, Sheet, cx, inputCls, toast } from '../ui/kit'
 
-type Key = 'LLM_API_KEY' | 'LLM_BASE_URL' | 'LLM_MODEL' | 'VISION_API_KEY' | 'VISION_BASE_URL' | 'VISION_MODEL' | 'GARMIN_EMAIL' | 'GARMIN_PASSWORD'
-type Hidden = { set: boolean; hint: string }
-type Settings = Record<Key, { value: string } | Hidden>
-interface Status {
-  configured: boolean
-}
-
+type Key = AiKey | 'GARMIN_EMAIL' | 'GARMIN_PASSWORD'
 const HIDDEN: Key[] = ['LLM_API_KEY', 'VISION_API_KEY', 'GARMIN_PASSWORD']
 
 interface Preset {
@@ -31,38 +29,40 @@ const VISION_PRESETS: Preset[] = [
 ]
 
 const errText = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : String(e))
+const isAi = (k: Key): k is AiKey => (AI_KEYS as readonly string[]).includes(k)
 
 export function SettingsSheet({ open, onClose, onSaved }: { open: boolean; onClose: () => void; onSaved: () => void }) {
-  const [saved, setSaved] = useState<Settings | null>(null)
+  const [ai, setAi] = useState<AiValues | null>(null)
+  const [garmin, setGarmin] = useState<{ email: string; passwordSet: boolean; hint: string } | null>(null)
   const [draft, setDraft] = useState<Partial<Record<Key, string>>>({})
-  const [status, setStatus] = useState<{ llm?: Status; vision?: Status }>({})
-  const [error, setError] = useState<string | null>(null)
   const [ownVision, setOwnVision] = useState(false)
   const [ownVisionSaved, setOwnVisionSaved] = useState(false)
+  const online = hasServer()
 
   useEffect(() => {
     if (!open) return
     setDraft({})
-    setError(null)
-    Promise.all([api<{ settings: Settings }>('/api/settings'), api<{ llm: Status; vision: Status }>('/api/meta')])
-      .then(([s, m]) => {
-        setSaved(s.settings)
-        setStatus({ llm: m.llm, vision: m.vision })
-        const v = s.settings
-        const own = Boolean((v.VISION_API_KEY as Hidden).set || (v.VISION_BASE_URL as { value: string }).value || (v.VISION_MODEL as { value: string }).value)
-        setOwnVision(own)
-        setOwnVisionSaved(own)
-      })
-      .catch((e) => setError(errText(e)))
-  }, [open])
+    void getAiSettings().then(({ values }) => {
+      setAi(values)
+      const own = Boolean(values.VISION_API_KEY || values.VISION_BASE_URL || values.VISION_MODEL)
+      setOwnVision(own)
+      setOwnVisionSaved(own)
+    })
+    setGarmin(null)
+    if (online)
+      api<{ settings: Record<string, { value?: string; set?: boolean; hint?: string }> }>('/api/settings')
+        .then(({ settings: s }) => setGarmin({ email: s.GARMIN_EMAIL?.value ?? '', passwordSet: Boolean(s.GARMIN_PASSWORD?.set), hint: s.GARMIN_PASSWORD?.hint ?? '' }))
+        .catch(() => setGarmin(null))
+  }, [open, online])
 
-  const value = (k: Key) => draft[k] ?? (saved && !HIDDEN.includes(k) ? (saved[k] as { value: string }).value : '')
+  const value = (k: Key) => draft[k] ?? (isAi(k) && !HIDDEN.includes(k) ? (ai?.[k] ?? '') : k === 'GARMIN_EMAIL' ? (garmin?.email ?? '') : '')
   const set = (k: Key, v: string) => setDraft((d) => ({ ...d, [k]: v }))
   const hiddenHint = (k: Key) => {
-    const s = saved?.[k] as Hidden | undefined
-    return s?.set ? `已设置 ···· ${s.hint}（不改就留空）` : '粘贴进来'
+    const known = isAi(k) ? ai?.[k] : garmin?.passwordSet ? `····${garmin.hint}` : ''
+    return known ? `已设置 ···· ${known.slice(-4)}（不改就留空）` : '粘贴进来'
   }
   const changed = Object.entries(draft).filter(([k, v]) => (HIDDEN.includes(k as Key) ? v.trim() !== '' : true)) as [Key, string][]
+  const mainReady = Boolean((draft.LLM_API_KEY || ai?.LLM_API_KEY) && value('LLM_BASE_URL') && value('LLM_MODEL'))
 
   return (
     <Sheet
@@ -72,35 +72,40 @@ export function SettingsSheet({ open, onClose, onSaved }: { open: boolean; onClo
       footer={
         <CommitButton
           className="w-full"
-          label="保存到电脑"
+          label="保存"
           doneLabel="已保存，马上生效"
           disabled={!changed.length && ownVision === ownVisionSaved}
           run={async () => {
-            const values = Object.fromEntries(changed)
-            // Switching the separate vision model off clears it, so recognition falls back to the main model
-            if (!ownVision && ownVisionSaved) Object.assign(values, { VISION_API_KEY: '', VISION_BASE_URL: '', VISION_MODEL: '' })
+            const aiChanges: Partial<AiValues> = Object.fromEntries(changed.filter(([k]) => isAi(k)).map(([k, v]) => [k, v.trim()]))
+            // Switching the separate vision model off clears it, so photos use the main model
+            if (!ownVision && ownVisionSaved) Object.assign(aiChanges, { VISION_API_KEY: '', VISION_BASE_URL: '', VISION_MODEL: '' })
+            const garminChanges = Object.fromEntries(changed.filter(([k]) => !isAi(k)))
             try {
-              const r = await api<{ settings: Settings; llm: Status; vision: Status }>('/api/settings', { method: 'PUT', json: { values } })
-              setSaved(r.settings)
-              setStatus({ llm: r.llm, vision: r.vision })
-              setDraft({})
-              setOwnVisionSaved(ownVision)
-              onSaved()
+              if (Object.keys(garminChanges).length) await api('/api/settings', { method: 'PUT', json: { values: garminChanges } })
+              if (Object.keys(aiChanges).length) {
+                await setAiSettings(aiChanges)
+                if (online) void syncNow() // sends the new settings to the PC
+              }
             } catch (e) {
               toast.error(errText(e))
               throw e
             }
+            const next = await getAiSettings()
+            setAi(next.values)
+            setOwnVisionSaved(ownVision)
+            setDraft({})
+            onSaved()
           }}
         />
       }
     >
-      {error && <Empty title="读不到电脑上的设置">{error}</Empty>}
-      {!error && !saved && <Empty title="正在读取…" />}
-      {saved && (
+      {ai && (
         <div className="grid gap-6">
-          <p className="text-[13px] leading-relaxed text-ink-2">保存在电脑的 .env 里，改完立刻生效，不用重启。密钥只能写入、不会再显示出来。</p>
+          <p className="text-[13px] leading-relaxed text-ink-2">
+            拍照识别在这台设备上直接调用模型，不需要连电脑。设置会和电脑同步，在哪一端改都行，以后改的为准。Key 只能写入、不会再显示出来。
+          </p>
 
-          <Section title="AI 模型" note="健身助手、AI 日报和拍照识别都用它" ok={status.llm?.configured}>
+          <Section title="AI 模型" note="拍照识别、健身助手和 AI 日报都用它" ok={mainReady}>
             <Presets presets={LLM_PRESETS} url={value('LLM_BASE_URL')} onPick={(p) => setDraft((d) => ({ ...d, LLM_BASE_URL: p.url, ...(p.model ? { LLM_MODEL: p.model } : {}) }))} />
             <Field label="API Key">
               <input className={inputCls} type="password" autoComplete="off" value={draft.LLM_API_KEY ?? ''} placeholder={hiddenHint('LLM_API_KEY')} onChange={(e) => set('LLM_API_KEY', e.target.value)} />
@@ -143,13 +148,15 @@ export function SettingsSheet({ open, onClose, onSaved }: { open: boolean; onClo
             </AnimatePresence>
           </div>
 
-          <Section title="佳明账号" note="国内账号（garmin.cn）；填好后在「佳明手表」点同步试一次">
-            <Field label="邮箱">
-              <input className={inputCls} type="email" autoComplete="off" value={value('GARMIN_EMAIL')} onChange={(e) => set('GARMIN_EMAIL', e.target.value)} />
-            </Field>
-            <Field label="密码">
-              <input className={inputCls} type="password" autoComplete="off" value={draft.GARMIN_PASSWORD ?? ''} placeholder={hiddenHint('GARMIN_PASSWORD')} onChange={(e) => set('GARMIN_PASSWORD', e.target.value)} />
-            </Field>
+          <Section title="佳明账号" note={online ? '国内账号（garmin.cn），只存在电脑上；填好后在「佳明手表」点同步试一次' : '手表数据由电脑同步，连上电脑后才能设置'}>
+            <fieldset disabled={!online || !garmin} className="grid gap-4 disabled:opacity-50">
+              <Field label="邮箱">
+                <input className={inputCls} type="email" autoComplete="off" value={value('GARMIN_EMAIL')} onChange={(e) => set('GARMIN_EMAIL', e.target.value)} />
+              </Field>
+              <Field label="密码">
+                <input className={inputCls} type="password" autoComplete="off" value={draft.GARMIN_PASSWORD ?? ''} placeholder={hiddenHint('GARMIN_PASSWORD')} onChange={(e) => set('GARMIN_PASSWORD', e.target.value)} />
+              </Field>
+            </fieldset>
           </Section>
         </div>
       )}

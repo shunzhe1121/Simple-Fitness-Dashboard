@@ -26,7 +26,7 @@ TABLES: dict[str, str] = {kind: table for table, kind in db.SYNC_TABLES.items()}
 _PRIVATE_COLUMNS = {"id", "stored_name", "mime"}
 
 # 照片元数据允许手机改的字段。照片本身必须走上传接口，push 不能凭空建一张图。
-_PHOTO_FIELDS = ("date", "meal_type", "status", "deleted_at")
+_PHOTO_FIELDS = ("date", "meal_type", "status", "result_text", "error", "deleted_at")
 
 # updated_at 必须是 UTC ISO 时间（2026-12-06T07:13:00.123Z），否则字典序比较会出错
 _ISO_UTC = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?Z$")
@@ -151,7 +151,7 @@ def _apply_record(
 
 
 def _apply_photo(table: str, uid: str, row: dict, updated_at: str) -> None:
-    """照片元数据：只改白名单字段（改日期、改餐次、删除）。"""
+    """照片元数据：只改白名单字段（日期、餐次、识别状态与结果、删除）；图片本身走上传。"""
     fields = {field: row.get(field) for field in _PHOTO_FIELDS if field in row}
     if "date" in fields:
         fields["date"] = utils.resolve_date(fields["date"])

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from . import utils
 
@@ -340,38 +341,6 @@ def parse(text: str, default_date: str | None = None) -> dict:
     return result
 
 
-def merge_results(parts: list[dict]) -> dict:
-    """把多段各自解析的结果合成一份（结构同 parse 的返回值）。
-
-    拍照识餐按每张照片单独解析，每张有自己的日期和餐次，最后合并给前端预览。
-    """
-    merged: dict = {"diet": [], "workout": [], "body": [], "unparsed": [], "warnings": []}
-    for part in parts:
-        for key in merged:
-            merged[key].extend(part.get(key) or [])
-    # 同一句提示在多张图里重复出现时只留一次
-    merged["warnings"] = list(dict.fromkeys(merged["warnings"]))
-    return merged
-
-
-# 提供给前端「一键复制」的豆包提示词。
-# 日期不交给模型写，由后端按粘贴时刻自动补，比让模型输出「今天」可靠。
-DOUBAO_PROMPT = """识别图片中的食物，严格按下面格式输出，不要加任何解释或前后缀文字。
-
-###
-餐次: 午餐
-食物: 米饭
-分量: 150g
-卡路里: 174
-蛋白质: 3.5
-脂肪: 0.4
-碳水: 38.5
-###
-
-规则：
-1. 每种食物独立包在一组 ### 之间，多种食物就输出多组
-2. 数值只写数字不带单位，分量保留单位
-3. 蛋白质、脂肪、碳水必须按图中实际分量估算并输出（参考常见食物营养表），
-   不确定时给合理估算值，不要省略整行；只有完全无法估计的菜式才可省略
-4. 其他无法确定的字段（如餐次）直接省略整行，不要写"未知""无""0"
-5. 营养素按实际分量计算，不是每 100g 的值"""
+# 识别食物照片的提示词：手机识图、电脑网页识图和「复制给豆包」共用这一份（shared/prompts/food_photo.md）。
+# 日期不交给模型写，由调用方按照片的拍摄时间补，比让模型输出「今天」可靠。
+DOUBAO_PROMPT = (Path(__file__).resolve().parent.parent / "shared" / "prompts" / "food_photo.md").read_text(encoding="utf-8").strip()

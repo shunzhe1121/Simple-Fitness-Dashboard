@@ -261,7 +261,7 @@ function Macro({ label, value, goal, tone }: { label: string; value: number; goa
 function PendingPhotos() {
   const open = useOpenPhotos()
   if (!open?.length) return null
-  const queued = open.filter((p) => p.status === 'queued').length
+  const ready = open.filter((p) => p.status === 'analyzed').length
   return (
     <button type="button" onClick={() => go('review')} className="flex w-full items-center gap-3 rounded-[var(--radius-card)] border border-line bg-surface p-3 text-left">
       <div className="flex -space-x-3">
@@ -271,7 +271,7 @@ function PendingPhotos() {
       </div>
       <div className="min-w-0 flex-1">
         <p className="text-[14px] font-semibold">{open.length} 张照片等你核对</p>
-        <p className="text-[12px] text-ink-3">{queued ? `${queued} 张还没传到电脑，电脑在线后自动识别` : '已经识别好了，看一眼就能记下'}</p>
+        <p className="text-[12px] text-ink-3">{ready === open.length ? '已经识别好了，看一眼就能记下' : '打开就开始识别'}</p>
       </div>
       <IconChevron size={18} className="text-ink-3" />
     </button>

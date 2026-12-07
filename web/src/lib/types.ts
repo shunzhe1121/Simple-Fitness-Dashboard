@@ -53,7 +53,7 @@ export interface BodyRow extends SyncMeta {
   note?: string | null
 }
 
-export type PhotoStatus = 'queued' | 'pending' | 'analyzed' | 'failed' | 'imported'
+export type PhotoStatus = 'pending' | 'analyzed' | 'failed' | 'imported'
 
 export interface PhotoRow extends SyncMeta {
   date: string
@@ -67,7 +67,9 @@ export interface PhotoRow extends SyncMeta {
   origin?: string | null
   /** Size + content hash of the original file, to refuse the same picture twice. */
   fingerprint?: string | null
-  /** Local-only: compressed image waiting for upload, and a small preview kept for offline viewing. */
+  /** Local-only: 1 while the PC does not have the image yet. */
+  upload?: 0 | 1
+  /** Local-only: compressed image (kept until recorded and uploaded), and a small preview kept for offline viewing. */
   blob?: Blob | null
   thumb?: Blob | null
 }

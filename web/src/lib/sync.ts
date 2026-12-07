@@ -1,7 +1,8 @@
 // Keeps the local store in line with the PC (protocol: app/sync.py).
-// One round: upload queued photos → push dirty rows → pull everything newer than lastRev.
+// One round: upload new photos → push dirty rows → pull everything newer than lastRev → align AI settings.
 // Rounds run on start, on focus / network back, every minute while visible, and shortly after a local edit.
 
+import { getAiSettings, markAiSettingsSent, setAiSettings, type AiValues } from './ai'
 import { api, ApiError, hasServer } from './api'
 import { db, kvGet, kvSet, setLocalChangeListener, type TableName } from './db'
 import type { PhotoRow, SyncKind, SyncMeta } from './types'
@@ -43,8 +44,8 @@ export const syncStore = {
 // ---------------------------------------------------------------- photos
 
 async function uploadQueuedPhotos(): Promise<void> {
-  const queued = await db.photos.where('status').equals('queued').toArray()
-  for (const photo of queued) {
+  const waiting = await db.photos.where('upload').equals(1).toArray()
+  for (const photo of waiting) {
     if (photo.deleted_at) {
       await db.photos.delete(photo.uid) // never reached the PC: nothing to tell it
       continue
@@ -56,15 +57,19 @@ async function uploadQueuedPhotos(): Promise<void> {
     if (photo.taken_at) form.append('taken_at', photo.taken_at)
     if (photo.origin) form.append('origin', photo.origin)
     if (photo.fingerprint) form.append('fingerprint', photo.fingerprint)
+    // Recognised (or even recorded) here before the PC saw it: the PC row starts in that state
+    form.append('status', photo.status)
+    if (photo.result_text) form.append('result_text', photo.result_text)
     form.append('date', photo.date)
     await api('/api/meals/upload', { method: 'POST', body: form, timeoutMs: 60000 })
-    // The server now holds the image; keep only the thumbnail here. The server row arrives with the next pull.
-    await db.photos.update(photo.uid, { status: 'pending', blob: null, dirty: 0 })
+    // The PC holds the image now. Keep the full image until the photo is recorded (recognition may still
+    // need it); status and result travel with the push that follows, so the row stays dirty.
+    await db.photos.update(photo.uid, { upload: 0, ...(photo.status === 'imported' ? { blob: null } : {}) })
   }
 }
 
 async function countQueued() {
-  setState({ queuedPhotos: await db.photos.where('status').equals('queued').count() })
+  setState({ queuedPhotos: await db.photos.where('upload').equals(1).count() })
 }
 
 // ---------------------------------------------------------------- push / pull
@@ -94,12 +99,12 @@ async function push(): Promise<void> {
     changes[kind] = [strip(row)]
     snapshot.set(row.uid, row.updated_at)
   }
-  // Photos: only metadata of photos the PC already has (queued ones go through upload)
-  const photos = (await db.photos.where('dirty').equals(1).toArray()).filter((p) => p.status !== 'queued')
+  // Photos: metadata (incl. the recognition result) of photos the PC already has; new ones go through upload first
+  const photos = (await db.photos.where('dirty').equals(1).toArray()).filter((p) => !p.upload)
   if (photos.length) {
     changes.meal_photo = photos.map((p) => {
-      const { uid, date, meal_type, status, deleted_at, updated_at } = p
-      return { uid, date, meal_type, status, deleted_at, updated_at }
+      const { uid, date, meal_type, status, result_text, error, deleted_at, updated_at } = p
+      return { uid, date, meal_type, status, result_text, error, deleted_at, updated_at }
     })
     photos.forEach((p) => snapshot.set(p.uid, p.updated_at))
   }
@@ -133,7 +138,7 @@ async function pull(): Promise<void> {
         const local = (await table.get(row.uid)) as (SyncMeta & Partial<PhotoRow>) | undefined
         // A local edit newer than the server's copy wins; it goes up with the next push
         if (local?.dirty && local.updated_at > row.updated_at) continue
-        const keep = kind === 'meal_photo' && local ? { thumb: local.thumb ?? null, blob: local.blob ?? null } : {}
+        const keep = kind === 'meal_photo' && local ? { thumb: local.thumb ?? null, blob: local.blob ?? null, upload: local.upload ?? 0 } : {}
         await table.put({ ...row, ...keep, dirty: 0 })
       }
     }
@@ -177,11 +182,31 @@ async function round() {
     await uploadQueuedPhotos()
     await push()
     await pull()
+    await syncAiSettings()
     await countQueued()
     setState({ phase: 'idle', lastSyncAt: Date.now(), message: null })
   } catch (error) {
     const offline = error instanceof ApiError && error.status === 0
     setState({ phase: offline ? 'offline' : 'error', message: (error as Error).message })
+  }
+}
+
+/** API settings live on every device; the later edit wins. */
+async function syncAiSettings(): Promise<void> {
+  const local = await getAiSettings()
+  let remote: { values: AiValues; updated_at: string }
+  try {
+    remote = await api('/api/settings/ai')
+  } catch (e) {
+    // A PC still running an older server, or with the access token switched off: keep the local copy
+    if (e instanceof ApiError && (e.status === 404 || e.status === 403)) return
+    throw e
+  }
+  if (local.dirty && (!remote.updated_at || local.updated_at > remote.updated_at)) {
+    await api('/api/settings', { method: 'PUT', json: { values: local.values, updated_at: local.updated_at } })
+    await markAiSettingsSent(local.updated_at)
+  } else if (remote.updated_at && remote.updated_at !== local.updated_at) {
+    await setAiSettings(remote.values, { fromPc: { updated_at: remote.updated_at } })
   }
 }
 
@@ -211,7 +236,7 @@ export function startSync(): () => void {
 export async function resetAndResync(): Promise<void> {
   await db.transaction('rw', [db.diet, db.workout, db.body, db.photos, db.settings, db.kv], async () => {
     await Promise.all([db.diet.clear(), db.workout.clear(), db.body.clear(), db.settings.clear()])
-    await db.photos.where('status').notEqual('queued').delete()
+    await db.photos.filter((p) => !p.upload).delete()
     await kvSet('lastRev', 0)
   })
   await syncNow()

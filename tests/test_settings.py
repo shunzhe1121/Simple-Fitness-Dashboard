@@ -32,3 +32,43 @@ def test_settings_roundtrip(fresh_db, tmp_path, monkeypatch):
         assert c.put("/api/settings", headers=h, json={"values": {"PORT": "1"}}).status_code == 400
         assert c.put("/api/settings", headers=h, json={"values": {"LLM_MODEL": "a\nPORT=1"}}).status_code == 400
         assert c.put("/api/settings", json={"values": {"LLM_MODEL": "x"}}).status_code == 401
+
+
+def test_ai_settings_sync_and_relay(fresh_db, tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("", encoding="utf-8")
+    monkeypatch.setattr(config, "ENV_PATH", env)
+    for key in (*config.EDITABLE, "AI_SETTINGS_UPDATED_AT"):
+        monkeypatch.setattr(config, key, "")
+    from app.api import app
+
+    h = {"Authorization": "Bearer test-token"}
+    with TestClient(app) as c:
+        assert c.get("/api/settings/ai").status_code == 401
+        # A phone pushes an edit it made offline, with its own timestamp
+        stamp = "2026-12-07T06:00:00.000Z"
+        r = c.put("/api/settings", headers=h, json={"values": {"LLM_API_KEY": "sk-zz9", "LLM_BASE_URL": "https://m.example/v1", "LLM_MODEL": "m-vl"}, "updated_at": stamp})
+        assert r.status_code == 200
+        ai = c.get("/api/settings/ai", headers=h).json()
+        assert ai == {"values": {"LLM_API_KEY": "sk-zz9", "LLM_BASE_URL": "https://m.example/v1", "LLM_MODEL": "m-vl",
+                                 "VISION_API_KEY": "", "VISION_BASE_URL": "", "VISION_MODEL": ""}, "updated_at": stamp}
+        assert c.put("/api/settings", headers=h, json={"values": {"LLM_MODEL": "x"}, "updated_at": "yesterday"}).status_code == 400
+
+        # The relay forwards to the configured model (vision falls back to the main model) and passes the reply through
+        sent = {}
+
+        class Reply:
+            status_code = 401
+            text = '{"error":"bad key"}'
+
+        def fake_post(url, headers, json, timeout):
+            sent.update(url=url, auth=headers["Authorization"], model=json["model"])
+            return Reply()
+
+        import requests
+
+        monkeypatch.setattr(requests, "post", fake_post)
+        r = c.post("/api/ai/relay", headers=h, json={"kind": "vision", "body": {"model": "ignored", "messages": []}})
+        assert r.json() == {"status": 401, "body": '{"error":"bad key"}'}
+        assert sent == {"url": "https://m.example/v1/chat/completions", "auth": "Bearer sk-zz9", "model": "m-vl"}
+        assert c.post("/api/ai/relay", headers=h, json={"kind": "other", "body": {}}).status_code == 400

@@ -836,13 +836,17 @@ def add_meal_image(
     uid: str | None = None,
     origin: str | None = None,
     fingerprint: str | None = None,
+    status: str | None = None,
+    result_text: str | None = None,
 ) -> dict:
     """登记一张已落盘的餐食图片。uid 由手机端给出时沿用，便于两端认出同一张图。"""
+    if status not in ("pending", "analyzed", "failed", "imported"):
+        status = "pending"
     record_id = db.execute(
         "INSERT INTO meal_images "
-        "(date, original, stored_name, mime, status, taken_at, meal_type, uid, origin, fingerprint, created_at) "
-        "VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
-        (day, original, stored_name, mime, taken_at, meal_type, uid, origin, fingerprint, utils.now_str()),
+        "(date, original, stored_name, mime, status, result_text, taken_at, meal_type, uid, origin, fingerprint, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (day, original, stored_name, mime, status, result_text, taken_at, meal_type, uid, origin, fingerprint, utils.now_str()),
     )
     return get_meal_image(record_id) or {}
 
@@ -870,20 +874,6 @@ def list_meal_images(day: str | None = None, limit: int = 200) -> list[dict]:
     return db.query(
         "SELECT * FROM meal_images WHERE deleted_at IS NULL ORDER BY id DESC LIMIT ?",
         (limit,),
-    )
-
-
-def list_unanalyzed_meal_images(day: str | None = None) -> list[dict]:
-    """待识别或上次失败的图片，按上传顺序返回（先拍的先识别）。"""
-    if day:
-        return db.query(
-            "SELECT * FROM meal_images WHERE deleted_at IS NULL AND date = ? "
-            "AND status IN ('pending', 'failed') ORDER BY COALESCE(taken_at, created_at), id",
-            (day,),
-        )
-    return db.query(
-        "SELECT * FROM meal_images WHERE deleted_at IS NULL "
-        "AND status IN ('pending', 'failed') ORDER BY COALESCE(taken_at, created_at), id"
     )
 
 

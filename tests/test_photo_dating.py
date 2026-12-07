@@ -65,18 +65,6 @@ def test_client_supplied_time_wins_and_uid_makes_retries_safe(client):
     assert len(client.get("/api/meals").json()["images"]) == 1
 
 
-def test_analyze_parses_each_photo_with_its_own_day(client, monkeypatch):
-    upload(client, [("a.jpg", jpeg("2026:11:24 08:20:00")), ("b.jpg", jpeg("2026:11:25 19:15:00"))])
-    answers = iter([
-        "###\n食物: 猪肉包\n分量: 140g\n卡路里: 322\n###",
-        "###\n食物: 麻辣香锅\n卡路里: 760\n###",
-    ])
-    monkeypatch.setattr(vision, "analyze", lambda path, meal=None: {"text": next(answers), "error": None})
-    data = client.post("/api/meals/analyze", json={}).json()
-    diet = [(r["date"], r["meal_type"], r["food_name"]) for r in data["parsed"]["diet"]]
-    assert diet == [("2026-11-24", "早餐", "猪肉包"), ("2026-11-25", "晚餐", "麻辣香锅")]
-
-
 def test_origin_and_fingerprint_are_stored_and_synced(client):
     upload(client, [("a.jpg", jpeg("2026:11:24 08:20:00"))], uid="p-1", origin="phone-abc", fingerprint="123-deadbeef")
     rows = client.get("/api/sync/pull", params={"since": 0}).json()["changes"]["meal_photo"]
@@ -88,11 +76,18 @@ def test_origin_and_fingerprint_are_stored_and_synced(client):
     assert (again["origin"], again["fingerprint"]) == ("phone-abc", "123-deadbeef")
 
 
-def test_second_analyze_reuses_the_first_result(client, monkeypatch):
-    upload(client, [("a.jpg", jpeg("2026:11:24 12:20:00"))], uid="p-2")
-    calls = []
-    monkeypatch.setattr(vision, "analyze", lambda path, meal=None: calls.append(1) or {"text": "###\n食物: 牛肉面\n卡路里: 560\n###", "error": None})
-    first = client.post("/api/meals/analyze", json={"uids": ["p-2"]}).json()
-    second = client.post("/api/meals/analyze", json={"uids": ["p-2"]}).json()
-    assert len(calls) == 1
-    assert first["parsed"]["diet"][0]["food_name"] == second["parsed"]["diet"][0]["food_name"] == "牛肉面"
+
+def test_recognition_result_set_on_a_device_reaches_the_server(client):
+    upload(client, [("a.jpg", jpeg("2026:11:24 12:20:00"))], uid="p-3", origin="phone-abc")
+    row = next(r for r in client.get("/api/sync/pull", params={"since": 0}).json()["changes"]["meal_photo"] if r["uid"] == "p-3")
+    text = "###\n食物: 牛肉面\n卡路里: 560\n###"
+    client.post("/api/sync/push", json={"changes": {"meal_photo": [{**row, "status": "analyzed", "result_text": text, "updated_at": "2030-01-01T00:00:00.000Z"}]}})
+    again = next(r for r in client.get("/api/sync/pull", params={"since": 0}).json()["changes"]["meal_photo"] if r["uid"] == "p-3")
+    assert (again["status"], again["result_text"]) == ("analyzed", text)
+
+
+def test_photo_recorded_on_the_phone_before_upload_arrives_recorded(client):
+    result = upload(client, [("a.jpg", jpeg("2026:11:24 12:20:00"))], uid="p-4", status="imported", result_text="###\n食物: 面\n###")
+    assert (result["saved"][0]["status"], result["saved"][0]["result_text"]) == ("imported", "###\n食物: 面\n###")
+    weird = upload(client, [("b.jpg", jpeg("2026:11:24 12:21:00"))], uid="p-5", status="hacked")
+    assert weird["saved"][0]["status"] == "pending"

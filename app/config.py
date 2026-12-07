@@ -116,6 +116,27 @@ def write_env(values: dict[str, str]) -> None:
         globals()[key] = value.strip()
 
 
+AI_KEYS = ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL", "VISION_API_KEY", "VISION_BASE_URL", "VISION_MODEL")
+# When the AI settings last changed, on any device. Phones keep a copy of these settings (they call
+# the model themselves); the later edit wins when they sync.
+AI_SETTINGS_UPDATED_AT = _text("AI_SETTINGS_UPDATED_AT")
+
+
+def write_ai_settings(values: dict[str, str], updated_at: str | None = None) -> None:
+    """Write settings; if any AI key is among them, stamp AI_SETTINGS_UPDATED_AT too."""
+    if any(key in AI_KEYS for key in values):
+        from datetime import datetime, timezone
+
+        stamp = updated_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        values = {**values, "AI_SETTINGS_UPDATED_AT": stamp}
+    write_env(values)
+
+
+def ai_settings() -> dict:
+    """The AI settings in full, for devices that call the model themselves."""
+    return {"values": {key: globals()[key] for key in AI_KEYS}, "updated_at": AI_SETTINGS_UPDATED_AT}
+
+
 def editable_settings() -> dict[str, dict]:
     """给设置页看的当前值；密钥只给是否设置与末四位。"""
     out: dict[str, dict] = {}

@@ -107,7 +107,7 @@ export function useLibrary() {
 /** Photos that still need recognising or confirming, oldest first. */
 export function useOpenPhotos(): PhotoRow[] | undefined {
   return useLiveQuery(async () => {
-    const rows = await db.photos.where('status').anyOf('queued', 'pending', 'analyzed', 'failed').toArray()
+    const rows = await db.photos.where('status').anyOf('pending', 'analyzed', 'failed').toArray()
     return alive(rows).sort((a, b) => ((a.taken_at ?? a.date) < (b.taken_at ?? b.date) ? -1 : 1))
   }, [])
 }

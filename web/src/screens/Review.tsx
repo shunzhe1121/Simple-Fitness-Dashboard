@@ -1,36 +1,46 @@
 // Check a batch of photos before they become diet records.
-// Photos are already filed by when they were taken; recognition runs on the PC, one photo at a time,
-// so each photo keeps its own day and meal. Nothing is recorded until "记下" is pressed.
+// Photos are already filed by when they were taken and recognised on this device, one photo at a time,
+// so each photo keeps its own day and meal; no PC is needed. Nothing is recorded until "记下" is pressed.
 // No duplicates across devices: only the device that added a photo sends it for recognition (others
 // wait for the result through sync), and items from a photo get ids derived from the photo, so
 // recording the same photo on two devices writes the same rows.
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api, hasServer } from '../lib/api'
+import { RecognizeError, aiReady, getAiSettings, onAiSettingsChange, recognizePhoto } from '../lib/ai'
+import { hasServer, photoUrl } from '../lib/api'
 import { clock, monthDay, weekday } from '../lib/dates'
 import { db, remove, save } from '../lib/db'
 import { knownDeviceId } from '../lib/device'
-import { useOpenPhotos, useSync } from '../lib/hooks'
+import { useOpenPhotos } from '../lib/hooks'
+import { parseFoods } from '../lib/parse'
 import { dateStore, go } from '../lib/router'
 import { mealOrder } from '../lib/rules'
-import { syncNow } from '../lib/sync'
 import type { DietDraft, DietRow, PhotoRow } from '../lib/types'
 import { IconChevron, IconPlus, IconTrash } from '../ui/icons'
 import { PhotoImg } from '../ui/PhotoImg'
 import { Check, CommitButton, Empty, cx, fmt, toast } from '../ui/kit'
 import { FoodSheet } from './FoodSheet'
 
-type Phase = 'waiting' | 'elsewhere' | 'recognizing' | 'ready' | 'failed'
+type Phase = 'elsewhere' | 'recognizing' | 'ready' | 'failed'
 
-interface AnalyzeResponse {
-  analyzed: { uid: string; ok: boolean; error?: string }[]
-  parsed: { diet: (DietDraft & { photo_uid?: string })[] } | null
-  warnings?: string[]
+/** The image to send: the copy kept on this device, else the PC's (a photo added before this version). */
+async function imageOf(p: PhotoRow): Promise<Blob> {
+  if (p.blob) return p.blob
+  const url = hasServer() ? photoUrl(p.uid) : null
+  if (!url) throw new RecognizeError('这张照片只存在电脑上，连上电脑后再识别')
+  const res = await fetch(url)
+  if (!res.ok) throw new RecognizeError('从电脑取这张照片失败')
+  return res.blob()
 }
 
 export function Review({ onPickMore }: { onPickMore: () => void }) {
   const photos = useOpenPhotos()
-  const sync = useSync()
+  const [aiOk, setAiOk] = useState<boolean | null>(null)
+  useEffect(() => {
+    const check = () => void getAiSettings().then((s) => setAiOk(aiReady(s.values)))
+    check()
+    return onAiSettingsChange(check)
+  }, [])
   const [drafts, setDrafts] = useState<Record<string, DietDraft[]>>({})
   const [phase, setPhase] = useState<Record<string, Phase>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -46,20 +56,21 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
     [],
   )
 
-  // Upload what is queued as soon as there is a PC to talk to
-  useEffect(() => {
-    if (photos?.some((p) => p.status === 'queued') && hasServer()) void syncNow()
-  }, [photos])
-
   // Recognise uploaded photos, two at a time
   useEffect(() => {
-    if (!photos) return
+    if (!photos || aiOk === null) return
     const me = knownDeviceId()
     const hasResult = (p: PhotoRow) => p.status === 'analyzed' && !!p.result_text
     // Mine (or added before devices were told apart, or taken over): recognise. Someone else's: wait for its result.
     const mine = (p: PhotoRow) => !p.origin || p.origin === me || takenOver.has(p.uid)
-    const fresh = photos.filter((p) => p.status !== 'queued' && !started.current.has(p.uid))
-    const todo = fresh.filter((p) => hasResult(p) || mine(p))
+    const fresh = photos.filter((p) => !started.current.has(p.uid))
+    const todo = fresh.filter((p) => hasResult(p) || (mine(p) && aiOk))
+    // No model configured yet: say so on the photos this device would recognise; the effect reruns once it is set
+    const blocked = fresh.filter((p) => !hasResult(p) && mine(p) && !aiOk)
+    if (blocked.length) {
+      setPhase((s) => ({ ...s, ...Object.fromEntries(blocked.map((p) => [p.uid, 'failed' as Phase])) }))
+      setErrors((s) => ({ ...s, ...Object.fromEntries(blocked.map((p) => [p.uid, '还没配置 AI 模型，可以先手动填'])) }))
+    }
     const others = fresh.filter((p) => !hasResult(p) && !mine(p))
     if (others.length) setPhase((s) => ({ ...s, ...Object.fromEntries(others.filter((p) => !s[p.uid]).map((p) => [p.uid, 'elsewhere' as Phase])) }))
     if (!todo.length) return
@@ -68,16 +79,14 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
     const one = async (p: PhotoRow) => {
       setPhase((s) => ({ ...s, [p.uid]: 'recognizing' }))
       try {
-        let items: DietDraft[]
-        if (p.status === 'analyzed' && p.result_text) {
-          const res = await api<{ diet: DietDraft[] }>('/api/parse/preview', { method: 'POST', json: { text: p.result_text, date: p.date } })
-          items = res.diet
-        } else {
-          const res = await api<AnalyzeResponse>('/api/meals/analyze', { method: 'POST', json: { uids: [p.uid] }, timeoutMs: 180000 })
-          const bad = res.analyzed.find((a) => !a.ok)
-          if (bad) throw new Error(bad.error ?? '没认出来')
-          items = res.parsed?.diet ?? []
+        let text = p.status === 'analyzed' ? p.result_text : null
+        if (!text) {
+          text = await recognizePhoto(await imageOf(p), p.meal_type)
+          // Keep the result on the photo: other devices read it from there instead of asking the model again
+          const current = await db.photos.get(p.uid)
+          if (current && current.status !== 'imported') await save<PhotoRow>('photos', { ...current, status: 'analyzed', result_text: text, error: null })
         }
+        const items: DietDraft[] = parseFoods(text).map((f) => ({ ...f, date: p.date }))
         if (!mounted.current) return
         const filed = items.map((d, i) => ({ ...d, uid: `${p.uid}-${i}`, date: p.date, meal_type: d.meal_type ?? p.meal_type, photo_uid: p.uid, source: 'photo' }))
         setDrafts((s) => ({ ...s, [p.uid]: filed }))
@@ -87,6 +96,8 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
       } catch (e) {
         if (!mounted.current) return
         started.current.delete(p.uid)
+        const current = await db.photos.get(p.uid)
+        if (current && current.status === 'pending') await save<PhotoRow>('photos', { ...current, status: 'failed', error: (e as Error).message })
         setPhase((s) => ({ ...s, [p.uid]: 'failed' }))
         setErrors((s) => ({ ...s, [p.uid]: (e as Error).message }))
       }
@@ -98,7 +109,7 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
       }
       await Promise.all([worker(), worker()])
     })()
-  }, [photos, takenOver])
+  }, [photos, takenOver, aiOk])
 
   const days = useMemo(() => {
     const by = new Map<string, PhotoRow[]>()
@@ -125,7 +136,6 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
   const chosen = [...picked].flatMap((uid) => drafts[uid] ?? [])
   const total = chosen.reduce((s, d) => s + (d.calories ?? 0), 0)
   const busy = Object.values(phase).some((p) => p === 'recognizing')
-  const waiting = (photos ?? []).filter((p) => p.status === 'queued').length
 
   const commit = async () => {
     let count = 0
@@ -141,7 +151,8 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
         await save<DietRow>('diet', d)
         count++
       }
-      await save<PhotoRow>('photos', { ...current, status: 'imported' })
+      // Once the PC has the image, the full-size copy here is no longer needed
+      await save<PhotoRow>('photos', { ...current, status: 'imported', ...(current.upload ? {} : { blob: null }) })
     }
     const lastDay = [...picked].map((uid) => photos?.find((p) => p.uid === uid)?.date).sort().pop()
     toast.ok(already ? `已记下 ${count} 条；${already} 张在另一台设备上记过了` : `已记下 ${count} 条`)
@@ -171,11 +182,9 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
         </button>
       </header>
 
-      {waiting > 0 && (
+      {aiOk === false && (
         <p className="mx-4 mb-2 rounded-2xl bg-sunken px-4 py-3 text-[13px] leading-relaxed text-ink-2 md:mx-0">
-          {sync.phase === 'syncing'
-            ? `正在把 ${waiting} 张照片传到电脑…`
-            : `${waiting} 张照片存在本机了。${hasServer() ? '电脑现在连不上，' : '还没连接电脑，'}等它在线后会自动上传识别；也可以先手动填。`}
+          还没配置 AI 模型，照片先存在本机。在「我的 → AI 与手表设置」里填好 API Key 就会自动识别；也可以先手动填。
         </p>
       )}
 
@@ -208,7 +217,7 @@ export function Review({ onPickMore }: { onPickMore: () => void }) {
                   <PhotoCard
                     key={p.uid}
                     photo={p}
-                    phase={p.status === 'queued' ? 'waiting' : (phase[p.uid] ?? 'recognizing')}
+                    phase={phase[p.uid] ?? 'recognizing'}
                     error={errors[p.uid]}
                     items={drafts[p.uid] ?? []}
                     picked={picked.has(p.uid)}
@@ -337,7 +346,6 @@ function PhotoCard({
         </AnimatePresence>
       </div>
       <div className="px-3 pb-2 pt-1">
-        {phase === 'waiting' && <p className="py-2 text-[13px] text-ink-3">等电脑在线后识别</p>}
         {phase === 'elsewhere' && (
           <p className="flex items-center gap-2 py-2 text-[13px] text-ink-3">
             <span className="flex-1">在添加它的那台设备上识别，结果会同步过来</span>

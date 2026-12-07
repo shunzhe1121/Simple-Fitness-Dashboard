@@ -1,4 +1,4 @@
-// Turning picked gallery photos into queued uploads, filed by when they were taken.
+// Turning picked gallery photos into local photos (recognised here, uploaded to the PC later), filed by when they were taken.
 // Order of truth for the time: EXIF DateTimeOriginal → the file's modified time → now.
 // Compression drops EXIF, so the time is read first and travels as `taken_at`.
 
@@ -57,7 +57,7 @@ export async function fingerprintOf(file: Blob): Promise<string> {
 }
 
 /**
- * Store picked files locally as queued photos, oldest first. A picture that was added before
+ * Store picked files locally, oldest first, to be recognised on this device and uploaded later. A picture that was added before
  * (on any device, once synced) or twice in the same pick is skipped.
  */
 export async function queuePhotos(files: File[]): Promise<{ added: PhotoRow[]; skipped: number }> {
@@ -81,7 +81,8 @@ export async function queuePhotos(files: File[]): Promise<{ added: PhotoRow[]; s
       taken_at,
       meal_type: mealTypeFor(taken_at),
       original: file.name,
-      status: 'queued',
+      status: 'pending',
+      upload: 1,
       origin,
       fingerprint,
       blob,

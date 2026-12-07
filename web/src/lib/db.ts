@@ -28,6 +28,18 @@ class LocalDB extends Dexie {
       kv: 'key',
     })
     this.version(2).stores({ photos: 'uid, date, status, dirty, fingerprint' })
+    // Recognition no longer waits for the PC: 'queued' meant "not uploaded yet", now the upload flag says that
+    this.version(3)
+      .stores({ photos: 'uid, date, status, dirty, fingerprint, upload' })
+      .upgrade((tx) =>
+        tx
+          .table('photos')
+          .toCollection()
+          .modify((p: { status: string; upload?: number }) => {
+            p.upload = p.status === 'queued' ? 1 : 0
+            if (p.status === 'queued') p.status = 'pending'
+          }),
+      )
   }
 }
 

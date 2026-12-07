@@ -62,7 +62,7 @@ export function Me() {
             <Row icon={<IconChat size={20} />} title="健身助手" note="用一句话记录、查询、调整计划" onClick={() => setOpen('chat')} disabled={!hasServer()} />
             <Row icon={<IconDoc size={20} />} title="AI 日报" note="每天的饮食与训练点评" onClick={() => setOpen('reports')} disabled={!hasServer()} />
             <GarminRow version={settingsVersion} />
-            <Row icon={<IconSpark size={20} />} title="AI 与手表设置" note="API Key、模型、佳明账号，保存在电脑上" onClick={() => setOpen('settings')} disabled={!hasServer()} />
+            <Row icon={<IconSpark size={20} />} title="AI 与手表设置" note="API Key 和模型（拍照识别用）、佳明账号" onClick={() => setOpen('settings')} />
           </Card>
           <ThemeCard />
           <DataCard />

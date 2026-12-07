@@ -9,7 +9,6 @@ from __future__ import annotations
 import csv
 import io
 import json
-import threading
 from typing import Any, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -410,14 +409,8 @@ def parse_import(payload: ParsePayload) -> dict:
 
 
 # ---------------------------------------------------------------- 拍照识餐
-# 平时拍照攒着，等电脑开着时一次性上传识别。识别出来的文本与「粘贴识图结果」
-# 走同一个 parser，所以前端拿到的 parsed 结构与 /api/parse/preview 完全一致。
-
-
-class MealAnalyzePayload(BaseModel):
-    ids: Optional[list[int]] = None
-    uids: Optional[list[str]] = None
-    date: Optional[str] = None
+# 识别在 App 里做（手机直接调模型，电脑网页经 /api/ai/relay 转发）；电脑这边存照片、
+# 读拍摄时间，并通过同步拿到每张照片的识别结果和状态。
 
 
 @app.post("/api/meals/upload")
@@ -428,6 +421,8 @@ async def meals_upload(
     uid: Optional[list[str]] = Form(None),
     origin: Optional[list[str]] = Form(None),
     fingerprint: Optional[list[str]] = Form(None),
+    status: Optional[list[str]] = Form(None),
+    result_text: Optional[list[str]] = Form(None),
 ) -> dict:
     """上传一张或多张餐食照片。原图压缩后落盘，单张失败不影响其余。
 
@@ -436,6 +431,7 @@ async def meals_upload(
     手机端压缩时会丢 EXIF，所以由它先读出时间再随 taken_at 一起传。
     uid 同样与 files 一一对应，是手机端给这张图的全局 ID，用于同步认图。
     origin、fingerprint 也一一对应：添加这张图的设备，和原图的内容指纹（去重用）。
+    status、result_text：照片在手机上已经识别（甚至已经记下）后才上传时，带上它的状态和识别结果。
     """
     from . import vision
 
@@ -475,6 +471,8 @@ async def meals_upload(
                 uid=photo_uid,
                 origin=(origin[index] if origin and index < len(origin) else None) or None,
                 fingerprint=(fingerprint[index] if fingerprint and index < len(fingerprint) else None) or None,
+                status=(status[index] if status and index < len(status) else None) or None,
+                result_text=(result_text[index] if result_text and index < len(result_text) else None) or None,
             )
             row["bytes"] = stored["bytes"]
             saved.append(row)
@@ -527,81 +525,39 @@ def photo_image(uid: str) -> Response:
     )
 
 
-_analyze_locks: dict[int, threading.Lock] = {}
-_analyze_locks_guard = threading.Lock()
+class RelayPayload(BaseModel):
+    kind: str  # "vision" or "llm"
+    body: dict
 
 
-def _analyze_once(row: dict) -> dict:
-    """Call the vision model for a photo at most once: a second request for the same photo
-    (another device, a retry) waits for the first and reuses its stored result."""
-    from . import vision
+@app.post("/api/ai/relay")
+def ai_relay(payload: RelayPayload) -> dict:
+    """Forward one chat-completions request to the configured model.
 
-    with _analyze_locks_guard:
-        lock = _analyze_locks.setdefault(row["id"], threading.Lock())
-    with lock:
-        current = repository.get_meal_image(row["id"]) or row
-        if current.get("status") in ("analyzed", "imported") and current.get("result_text"):
-            return {"error": None, "text": current["result_text"]}
-        return vision.analyze(vision.image_path(row["stored_name"]), row.get("meal_type"))
-
-
-@app.post("/api/meals/analyze")
-def meals_analyze(payload: MealAnalyzePayload) -> dict:
-    """识别图片并解析，只返回结果不入库——入不入库交给用户确认。
-
-    不传 ids 时取所有待识别/上次失败的图片，按拍摄顺序处理。
+    The app builds the request (prompt, image) and reads the reply itself; this only exists because
+    a browser page cannot call the model provider directly (CORS). The phone app calls it directly.
+    The provider's status and body come back unchanged so the app explains errors in one place.
     """
-    from . import vision
+    import requests
 
-    if payload.uids:
-        rows = [r for r in (repository.get_meal_image_by_uid(u) for u in payload.uids) if r]
-    elif payload.ids:
-        rows = [row for row in (repository.get_meal_image(i) for i in payload.ids) if row]
+    if payload.kind == "vision":
+        cfg = config.vision_config()
+    elif payload.kind == "llm":
+        cfg = {"api_key": config.LLM_API_KEY, "base_url": config.LLM_BASE_URL.rstrip("/"), "model": config.LLM_MODEL}
     else:
-        rows = repository.list_unanalyzed_meal_images(payload.date)
-
-    if not rows:
-        return {"analyzed": [], "parsed": None, "warnings": ["没有待识别的图片"]}
-
-    outcomes: list[dict] = []
-    parsed_parts: list[dict] = []
-
-    # 每张照片单独解析：日期和餐次来自这张照片自己的拍摄时间，不能拼成一段统一解析
-    for row in rows:
-        result = _analyze_once(row)
-        if result["error"]:
-            repository.update_meal_image(
-                row["id"], status="failed", error=result["error"]
-            )
-            outcomes.append(
-                {"id": row["id"], "original": row.get("original"), "ok": False,
-                 "error": result["error"]}
-            )
-            continue
-        repository.update_meal_image(
-            row["id"], status="analyzed", result_text=result["text"], error=None
+        raise HTTPException(400, "kind 只能是 vision 或 llm")
+    if not (cfg["api_key"] and cfg["base_url"] and cfg["model"]):
+        raise HTTPException(400, "还没配置 AI 模型：在「我的 → AI 与手表设置」里填 API Key、接口地址和模型")
+    try:
+        response = requests.post(
+            f"{cfg['base_url']}/chat/completions",
+            headers={"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"},
+            json={**payload.body, "model": cfg["model"]},
+            timeout=150,
         )
-        part = parser.parse(result["text"], default_date=row["date"])
-        for record in part["diet"]:
-            record["meal_type"] = record.get("meal_type") or row.get("meal_type")
-            record["photo_id"] = row["id"]
-            record["photo_uid"] = row.get("uid")
-        parsed_parts.append(part)
-        outcomes.append(
-            {"id": row["id"], "uid": row.get("uid"), "original": row.get("original"),
-             "date": row["date"], "meal_type": row.get("meal_type"),
-             "taken_at": row.get("taken_at"), "ok": True, "text": result["text"]}
-        )
-
-    if not parsed_parts:
-        return {
-            "analyzed": outcomes,
-            "parsed": None,
-            "warnings": ["这些图片都没能识别出内容，看下面的错误信息"],
-        }
-
-    parsed = parser.merge_results(parsed_parts)
-    return {"analyzed": outcomes, "parsed": parsed, "vision": config.vision_status()}
+    except requests.RequestException as error:
+        return {"status": 0, "body": str(error)}
+    return {"status": response.status_code, "body": response.text}
 
 
 # ---------------------------------------------------------------- 多端同步
@@ -812,6 +768,16 @@ class MemoryPayload(BaseModel):
 class SettingsPayload(BaseModel):
     # Keys that are absent stay as they are; an empty string clears the value
     values: dict[str, str]
+    # Set by a device pushing an edit it made earlier (offline); otherwise now
+    updated_at: Optional[str] = None
+
+
+def _keys_allowed(request: Request) -> None:
+    """API keys travel only to devices holding the access token; with the token switched off,
+    only this machine may read or change them."""
+    host = request.client.host if request.client else ""
+    if not config.access_enabled() and host not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(403, "访问令牌已关闭，只能在电脑本机读写 API 设置")
 
 
 @app.get("/api/settings")
@@ -819,13 +785,17 @@ def get_settings() -> dict:
     return {"settings": config.editable_settings()}
 
 
+@app.get("/api/settings/ai")
+def get_ai_settings(request: Request) -> dict:
+    _keys_allowed(request)
+    return config.ai_settings()
+
+
 @app.put("/api/settings")
 def put_settings(payload: SettingsPayload, request: Request) -> dict:
-    # Writing API keys over the network needs the access token; with the token switched off
-    # only this machine may change them.
-    host = request.client.host if request.client else ""
-    if not config.access_enabled() and host not in ("127.0.0.1", "::1", "localhost"):
-        raise HTTPException(403, "访问令牌已关闭，只能在电脑本机修改设置")
+    _keys_allowed(request)
+    if payload.updated_at and not sync._ISO_UTC.match(payload.updated_at):
+        raise HTTPException(400, "updated_at 不是 UTC ISO 时间")
     unknown = sorted(set(payload.values) - set(config.EDITABLE))
     if unknown:
         raise HTTPException(400, f"不能修改：{', '.join(unknown)}")
@@ -835,10 +805,15 @@ def put_settings(payload: SettingsPayload, request: Request) -> dict:
 
         garmin.forget_session()
     try:
-        config.write_env(values)
+        config.write_ai_settings(values, payload.updated_at)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {"settings": config.editable_settings(), "llm": config.llm_status(), "vision": config.vision_status()}
+    return {
+        "settings": config.editable_settings(),
+        "ai_updated_at": config.AI_SETTINGS_UPDATED_AT,
+        "llm": config.llm_status(),
+        "vision": config.vision_status(),
+    }
 
 
 @app.get("/api/garmin/status")
