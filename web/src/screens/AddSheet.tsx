@@ -1,6 +1,7 @@
 // Log a meal: pick photos from the gallery, or type it. Typing matches the personal food
 // library first (offline, free). Pasted template text (### blocks, e.g. from Doubao) is read by rules
-// on the device: no model, no tokens, no PC. Only other free text goes to the PC's parser.
+// on the device: no model, no tokens, no PC. Only other free text goes to the PC, whose parser tries
+// its rules first and asks the AI model for what is left.
 import { AnimatePresence, motion } from 'motion/react'
 import { useMemo, useState } from 'react'
 import foodPrompt from '../../../shared/prompts/food_photo.md?raw'
@@ -184,7 +185,7 @@ export function AddSheet({ open, onClose, onPickPhotos }: { open: boolean; onClo
               className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] text-ink-2 disabled:opacity-50"
             >
               <IconSpark size={18} />
-              {parsing ? '电脑正在解析…' : hasServer() ? `没有合适的？让电脑解析「${text.trim()}」` : '没连电脑时只能从吃过的里选'}
+              {parsing ? 'AI 正在解析…' : hasServer() ? `没有合适的？让 AI 解析「${text.trim()}」` : '让 AI 解析要先连上电脑；现在可以从吃过的里选'}
             </button>
           </li>
         </ul>

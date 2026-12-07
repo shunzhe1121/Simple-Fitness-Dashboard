@@ -87,6 +87,11 @@
 
 /* Element defaults sit in the base layer so utility classes (text colors on buttons etc.) win */
 @layer base {
+  /* Grid items default to min-width:auto, so one long unbreakable line (a truncated name) widens the whole
+     column past the screen. Let them shrink; truncate/wrap then works inside. */
+  .grid > * {
+    min-width: 0;
+  }
 html,
 body,
 #root {

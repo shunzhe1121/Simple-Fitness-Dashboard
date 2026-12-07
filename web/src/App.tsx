@@ -104,7 +104,7 @@ export default function App() {
         </button>
       </nav>
 
-      <main className="relative min-w-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(88px+env(safe-area-inset-bottom))] md:pb-10">
+      <main className="relative min-w-0 flex-1 overflow-x-clip overflow-y-auto overscroll-contain pb-[calc(88px+env(safe-area-inset-bottom))] md:pb-10">
         {/* Keyed by route, so leaving a screen that crashed clears the error */}
         <ErrorBoundary key={route}>
           {route === 'today' && <Today onAdd={() => setAdding(true)} />}
