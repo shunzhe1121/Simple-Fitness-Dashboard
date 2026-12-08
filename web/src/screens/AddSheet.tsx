@@ -5,7 +5,7 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useMemo, useState } from 'react'
 import foodPrompt from '../../../shared/prompts/food_photo.md?raw'
-import { api, hasServer } from '../lib/api'
+import { parseFreeText } from '../lib/freetext'
 import { localIso, todayStr } from '../lib/dates'
 import { save } from '../lib/db'
 import { draftFrom, search, type FoodEntry } from '../lib/foods'
@@ -61,12 +61,12 @@ export function AddSheet({ open, onClose, onPickPhotos }: { open: boolean; onClo
     }
   }
 
-  const askPc = async () => {
+  const askAi = async () => {
     setParsing(true)
     try {
-      const res = await api<{ diet: DietDraft[]; warnings: string[]; tier?: string }>('/api/parse/preview', { method: 'POST', json: { text, date } })
+      const res = await parseFreeText(text, date)
       if (!res.diet.length) {
-        toast.error(res.warnings[0] ?? '没看懂，换个说法试试')
+        toast.error('没看懂，换个说法试试')
         return
       }
       setDrafts((ds) => [...ds, ...res.diet.map((d) => ({ ...d, date, meal_type: d.meal_type ?? meal }))])
@@ -130,7 +130,7 @@ export function AddSheet({ open, onClose, onPickPhotos }: { open: boolean; onClo
             e.preventDefault()
             if (template.length) addTemplate()
             else if (matches[0]) addEntry(matches[0])
-            else if (text.trim() && hasServer()) void askPc()
+            else if (text.trim()) void askAi()
           }}
         />
         {text && (
@@ -180,12 +180,12 @@ export function AddSheet({ open, onClose, onPickPhotos }: { open: boolean; onClo
           <li>
             <button
               type="button"
-              disabled={!hasServer() || parsing}
-              onClick={askPc}
+              disabled={parsing}
+              onClick={askAi}
               className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] text-ink-2 disabled:opacity-50"
             >
               <IconSpark size={18} />
-              {parsing ? 'AI 正在解析…' : hasServer() ? `没有合适的？让 AI 解析「${text.trim()}」` : '让 AI 解析要先连上电脑；现在可以从吃过的里选'}
+              {parsing ? 'AI 正在解析…' : `没有合适的？让 AI 解析「${text.trim()}」`}
             </button>
           </li>
         </ul>

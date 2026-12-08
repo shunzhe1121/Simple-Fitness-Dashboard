@@ -13,6 +13,10 @@ import { IconChat, IconChevron, IconDoc, IconLink, IconMoon, IconSpark, IconSun,
 import { Button, Card, CommitButton, Empty, Field, NumberInput, Segmented, Sheet, cx, fmt, inputCls, toast } from '../ui/kit'
 import { SyncChip } from '../ui/SyncChip'
 import { SettingsSheet } from './SettingsSheet'
+import { chat as agentChat, clearHistory, loadHistory, loadPending, resolvePending, type ChatMsg } from '../lib/agent'
+import { calcPlan, OPTIONS } from '../lib/nutrition'
+import { latestWeight } from '../lib/records'
+import { generateReport, getLocalReport, listLocalReports, mdToHtml } from '../lib/report'
 
 interface Meta {
   today: string
@@ -59,10 +63,10 @@ export function Me() {
         <div className="grid gap-3">
           <ConnectionCard onOpen={() => setOpen('pair')} />
           <Card className="overflow-hidden">
-            <Row icon={<IconChat size={20} />} title="健身助手" note="用一句话记录、查询、调整计划" onClick={() => setOpen('chat')} disabled={!hasServer()} />
-            <Row icon={<IconDoc size={20} />} title="AI 日报" note="每天的饮食与训练点评" onClick={() => setOpen('reports')} disabled={!hasServer()} />
+            <Row icon={<IconChat size={20} />} title="健身助手" note="用一句话记录、查询、调整计划" onClick={() => setOpen('chat')} />
+            <Row icon={<IconDoc size={20} />} title="AI 日报" note="每天的饮食与训练点评" onClick={() => setOpen('reports')} />
             <GarminRow version={settingsVersion} />
-            <Row icon={<IconSpark size={20} />} title="AI 与手表设置" note="API Key 和模型（拍照识别用）、佳明账号" onClick={() => setOpen('settings')} />
+            <Row icon={<IconSpark size={20} />} title="AI 与手表设置" note="API Key 和模型（识图、助手、日报用）、佳明账号" onClick={() => setOpen('settings')} />
           </Card>
           <ThemeCard />
           <DataCard />
@@ -70,7 +74,7 @@ export function Me() {
       </div>
 
       <GoalsSheet open={open === 'goals'} onClose={close} goals={goals} />
-      <CalcSheet open={open === 'calc'} onClose={close} meta={meta} goals={goals} />
+      <CalcSheet open={open === 'calc'} onClose={close} goals={goals} />
       <PairSheet open={open === 'pair'} onClose={close} meta={meta} />
       <ReportsSheet open={open === 'reports'} onClose={close} />
       <ChatSheet open={open === 'chat'} onClose={close} />
@@ -183,7 +187,7 @@ function GoalsSheet({ open, onClose, goals }: { open: boolean; onClose: () => vo
   )
 }
 
-function CalcSheet({ open, onClose, meta, goals }: { open: boolean; onClose: () => void; meta: Meta | null; goals: Partial<GoalsRow> }) {
+function CalcSheet({ open, onClose, goals }: { open: boolean; onClose: () => void; goals: Partial<GoalsRow> }) {
   const profile = useProfile()
   const [p, setP] = useState<Partial<ProfileRow>>(profile)
   const [weight, setWeight] = useState<number | null>(null)
@@ -194,7 +198,7 @@ function CalcSheet({ open, onClose, meta, goals }: { open: boolean; onClose: () 
     setExtra({ target_weight: goals.target_weight ?? null, workout_days_per_week: goals.workout_days_per_week ?? null })
   }, [open, profile, goals])
   const year = new Date().getFullYear()
-  const options = meta?.options
+  const options = OPTIONS
   return (
     <Sheet
       open={open}
@@ -206,25 +210,28 @@ function CalcSheet({ open, onClose, meta, goals }: { open: boolean; onClose: () 
           label="重算并保存"
           doneLabel="目标已更新"
           run={async () => {
-            await save<ProfileRow>('settings', { ...p, uid: 'profile' } as ProfileRow)
-            try {
-              await api('/api/goals/calc', {
-                method: 'POST',
-                json: {
-                  weight,
-                  height: p.height,
-                  age: p.birth_year ? year - p.birth_year : null,
-                  gender: p.gender,
-                  activity_level: p.activity_level,
-                  goal_type: p.goal_type,
-                  ...extra,
-                },
-              })
-            } catch (e) {
-              toast.error(errText(e))
-              throw e
+            // Calculated on this device, so it works without the PC; the goals reach the PC with the next sync
+            const w = weight ?? (await latestWeight())
+            const age = p.birth_year ? year - p.birth_year : null
+            const missing = [!p.height && '身高', !age && '出生年份', !w && '体重'].filter(Boolean)
+            if (missing.length) {
+              toast.error(`还缺：${missing.join('、')}`)
+              throw new Error('missing')
             }
-            await syncNow()
+            const plan = calcPlan({ weight: w!, height: p.height!, age: age!, gender: p.gender, activity_level: p.activity_level, goal_type: p.goal_type })
+            await save<ProfileRow>('settings', { ...p, uid: 'profile', gender: plan.gender, activity_level: plan.activity_level, goal_type: plan.goal_type } as ProfileRow)
+            await save<GoalsRow>('settings', {
+              ...goals,
+              uid: 'goals',
+              bmr: plan.bmr,
+              tdee: plan.tdee,
+              daily_calories: plan.daily_calories,
+              protein_g: plan.protein_g,
+              fat_g: plan.fat_g,
+              carbs_g: plan.carbs_g,
+              ...extra,
+            } as GoalsRow)
+            if (hasServer()) void syncNow()
             setTimeout(onClose, 600)
           }}
         />
@@ -495,17 +502,32 @@ function GarminRow({ version }: { version: number }) {
 }
 
 // ---------------------------------------------------------------- reports
+// In the app, reports are written on the phone and kept there; reports the PC made are listed too
+// while it is reachable. The PC page keeps using the server.
+
+interface ReportItem {
+  date: string
+  local: boolean
+}
 
 function ReportsSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const [list, setList] = useState<{ date: string }[] | null>(null)
+  const [list, setList] = useState<ReportItem[] | null>(null)
   const [date, setDate] = useState<string | null>(null)
   const [html, setHtml] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
 
-  const load = () =>
-    api<{ reports: { date: string }[] }>('/api/reports?limit=30')
-      .then((r) => setList(r.reports))
-      .catch((e) => setError(errText(e)))
+  const load = async () => {
+    const local: ReportItem[] = isNative ? (await listLocalReports()).map((r) => ({ date: r.date, local: true })) : []
+    let remote: ReportItem[] = []
+    if (hasServer())
+      try {
+        remote = (await api<{ reports: { date: string }[] }>('/api/reports?limit=30')).reports.map((r) => ({ date: r.date, local: false }))
+      } catch (e) {
+        if (!isNative) setError(errText(e))
+      }
+    const seen = new Set(local.map((r) => r.date))
+    setList([...local, ...remote.filter((r) => !seen.has(r.date))].sort((x, y) => (x.date < y.date ? 1 : -1)))
+  }
   useEffect(() => {
     if (!open) return
     setDate(null)
@@ -515,9 +537,16 @@ function ReportsSheet({ open, onClose }: { open: boolean; onClose: () => void })
   useEffect(() => {
     if (!date) return
     setHtml('')
-    api<{ report: { html: string } }>(`/api/reports/${date}?html=true`)
-      .then((r) => setHtml(r.report.html))
-      .catch((e) => setError(errText(e)))
+    setError(null)
+    void (async () => {
+      const local = isNative ? await getLocalReport(date) : null
+      if (local) return setHtml(mdToHtml(local.content))
+      try {
+        setHtml((await api<{ report: { html: string } }>(`/api/reports/${date}?html=true`)).report.html)
+      } catch (e) {
+        setError(errText(e))
+      }
+    })()
   }, [date])
 
   const today = todayStr()
@@ -543,7 +572,8 @@ function ReportsSheet({ open, onClose }: { open: boolean; onClose: () => void })
             doneLabel="已生成"
             run={async () => {
               try {
-                await api('/api/reports/generate', { method: 'POST', json: { date: today, force: true }, timeoutMs: 120000 })
+                if (isNative) await generateReport(today)
+                else await api('/api/reports/generate', { method: 'POST', json: { date: today, force: true }, timeoutMs: 120000 })
               } catch (e) {
                 toast.error(errText(e))
                 throw e
@@ -560,7 +590,7 @@ function ReportsSheet({ open, onClose }: { open: boolean; onClose: () => void })
         html ? (
           <article className="report text-[15px] leading-relaxed" dangerouslySetInnerHTML={{ __html: html }} />
         ) : (
-          <Empty title="正在打开…" />
+          !error && <Empty title="正在打开…" />
         )
       ) : list && !list.length ? (
         <Empty title="还没有日报" />
@@ -571,6 +601,7 @@ function ReportsSheet({ open, onClose }: { open: boolean; onClose: () => void })
               <button type="button" onClick={() => setDate(r.date)} className="flex w-full items-center gap-3 rounded-xl px-1 py-3 text-left">
                 <span className="text-[15px] font-semibold">{monthDay(r.date)}</span>
                 <span className="text-[13px] text-ink-3">{weekday(r.date)}</span>
+                {isNative && !r.local && <span className="text-[12px] text-ink-3">电脑上的</span>}
                 <IconChevron size={16} className="ml-auto text-ink-3" />
               </button>
             </li>
@@ -582,13 +613,11 @@ function ReportsSheet({ open, onClose }: { open: boolean; onClose: () => void })
 }
 
 // ---------------------------------------------------------------- assistant
+// In the app the assistant runs on the phone (lib/agent.ts) against the phone's own data, so it
+// needs no PC; the PC page uses the server's assistant.
 
-interface ChatMsg {
-  role: 'user' | 'assistant'
-  content: string
-}
 interface Pending {
-  id: number
+  id: string | number
   summary: string | null
 }
 
@@ -601,6 +630,11 @@ function ChatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 
   useEffect(() => {
     if (!open) return
+    if (isNative) {
+      void loadHistory().then(setMsgs)
+      void loadPending().then(setPending)
+      return
+    }
     api<{ messages: ChatMsg[] }>('/api/agent/history?limit=40')
       .then((r) => setMsgs(r.messages.filter((m) => m.role === 'user' || m.role === 'assistant')))
       .catch(() => {})
@@ -621,10 +655,19 @@ function ChatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
     setMsgs((m) => [...m, { role: 'user', content: message }])
     setBusy(true)
     try {
-      const r = await api<{ reply: string; pending: Pending[]; data_changed: boolean }>('/api/agent/chat', { method: 'POST', json: { message }, timeoutMs: 120000 })
-      setMsgs((m) => [...m, { role: 'assistant', content: r.reply }])
-      if (r.pending?.length) setPending((p) => [...r.pending, ...p.filter((x) => !r.pending.some((y) => y.id === x.id))])
-      if (r.data_changed) await syncNow()
+      let reply: string
+      let fresh: Pending[]
+      let changed: boolean
+      if (isNative) {
+        const r = await agentChat(message)
+        ;[reply, fresh, changed] = [r.reply, r.pending, r.dataChanged]
+      } else {
+        const r = await api<{ reply: string; pending: Pending[]; data_changed: boolean }>('/api/agent/chat', { method: 'POST', json: { message }, timeoutMs: 120000 })
+        ;[reply, fresh, changed] = [r.reply, r.pending ?? [], r.data_changed]
+      }
+      setMsgs((m) => [...m, { role: 'assistant', content: reply }])
+      if (fresh.length) setPending((p) => [...fresh, ...p.filter((x) => !fresh.some((y) => y.id === x.id))])
+      if (changed && hasServer()) void syncNow()
     } catch (e) {
       setMsgs((m) => [...m, { role: 'assistant', content: errText(e) }])
     } finally {
@@ -634,12 +677,23 @@ function ChatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
 
   const resolve = async (p: Pending, ok: boolean) => {
     try {
-      await api(`/api/pending/${p.id}/${ok ? 'confirm' : 'cancel'}`, { method: 'POST' })
+      if (isNative) await resolvePending(String(p.id), ok)
+      else await api(`/api/pending/${p.id}/${ok ? 'confirm' : 'cancel'}`, { method: 'POST' })
       setPending((xs) => xs.filter((x) => x.id !== p.id))
       if (ok) {
-        await syncNow()
+        if (hasServer()) void syncNow()
         toast.ok('已执行')
       }
+    } catch (e) {
+      toast.error(errText(e))
+    }
+  }
+
+  const clear = async () => {
+    try {
+      if (isNative) await clearHistory()
+      else await api('/api/agent/history', { method: 'DELETE' })
+      setMsgs([])
     } catch (e) {
       toast.error(errText(e))
     }
@@ -649,7 +703,16 @@ function ChatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
     <Sheet
       open={open}
       onClose={onClose}
-      title="健身助手"
+      title={
+        <span className="flex items-baseline gap-3">
+          健身助手
+          {msgs.length > 0 && (
+            <button type="button" onClick={() => void clear()} className="text-[13px] font-normal text-ink-3">
+              清空对话
+            </button>
+          )}
+        </span>
+      }
       footer={
         <form
           className="flex gap-2"

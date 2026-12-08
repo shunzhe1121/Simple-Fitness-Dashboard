@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -53,21 +54,8 @@ _AMOUNT_HINT = re.compile(
     r"\d+\s*(g|kg|ml|克|千克|毫升|个|只|片|块|碗|杯|根|颗|勺)"
 )
 
-_EXTRACT_PROMPT = """你是饮食记录结构化器。把用户给的文本解析成 JSON，只输出 JSON 本身，
-不要解释、不要代码围栏、不要前后缀。
-
-输出格式：
-{"diet":[{"food_name":"","meal_type":"","amount":"","calories":0,"protein":0,"fat":0,"carbs":0}],
- "workout":[{"category":"","duration_min":0,"calories":0}],
- "body":[{"weight":0,"body_fat":0,"waist":0}]}
-
-规则：
-1. 字段名必须与上面完全一致；没有的字段省略整个键，不要写 null 或 "未知"
-2. 数值只写数字不带单位；热量单位千卡，营养素单位克，体重千克，体脂百分数
-3. 营养素按文本给出的实际分量，不确定就给常见食物的合理估算值，不要留空
-4. 「早+午合计」「全天合计」这类汇总行一律忽略，只保留单条记录
-5. 训练只记部位、时长、消耗三项；用户没说消耗就省略 calories
-6. 完全找不到可记录内容时输出 {"diet":[],"workout":[],"body":[]}"""
+# 提示词和 App 共用一份（手机直接调模型时用同一份）
+_EXTRACT_PROMPT = (Path(__file__).resolve().parent.parent / "shared" / "prompts" / "freetext_extract.md").read_text(encoding="utf-8").strip()
 
 
 def looks_like_template(text: str) -> bool:

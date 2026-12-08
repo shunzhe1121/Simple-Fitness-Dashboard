@@ -98,29 +98,64 @@ export async function recognizePhoto(image: Blob, mealHint?: string | null): Pro
     temperature: 0.1,
     messages: [{ role: 'user', content: [{ type: 'text', text }, { type: 'image_url', image_url: { url: await dataUrl(image) } }] }],
   }
+  try {
+    const reply = await chatCompletion('vision', body, { readTimeout: 150000 })
+    const content = reply.choices?.[0]?.message?.content
+    if (typeof content !== 'string') throw new RecognizeError('模型返回的格式不对，换个模型试试')
+    return content.trim()
+  } catch (e) {
+    throw e instanceof RecognizeError ? e : new RecognizeError((e as Error).message)
+  }
+}
 
+/** The main model, for text: free-text parsing, the assistant and the daily report. */
+export function llmConfig(v: AiValues) {
+  return { key: v.LLM_API_KEY, url: v.LLM_BASE_URL.replace(/\/+$/, ''), model: v.LLM_MODEL }
+}
+
+export function llmReady(v: AiValues): boolean {
+  const c = llmConfig(v)
+  return Boolean(c.key && c.url && c.model)
+}
+
+export class AiError extends Error {}
+
+export interface ChatReply {
+  choices?: { message?: { content?: unknown; tool_calls?: ToolCall[] }; finish_reason?: string }[]
+}
+export interface ToolCall {
+  id: string
+  type: 'function'
+  function: { name: string; arguments: string }
+}
+
+/**
+ * One chat-completions request. The phone calls the provider itself with its own key (native HTTP
+ * is not subject to CORS); the PC page goes through its local server. Throws AiError with a
+ * message a person can act on.
+ */
+export async function chatCompletion(kind: 'llm' | 'vision', body: Record<string, unknown>, opts: { readTimeout?: number } = {}): Promise<ChatReply> {
   let status: number
   let reply: unknown
   if (isNative) {
     const { values } = await getAiSettings()
-    const c = visionConfig(values)
-    if (!aiReady(values)) throw new RecognizeError('还没配置 AI 模型：在「我的 → AI 与手表设置」里填 API Key')
+    const c = kind === 'vision' ? visionConfig(values) : llmConfig(values)
+    if (!c.key || !c.url || !c.model) throw new AiError('还没配置 AI 模型：在「我的 → AI 与手表设置」里填 API Key')
     try {
-      // Native HTTP: not subject to the WebView's CORS rules
       const res = await CapacitorHttp.post({
         url: `${c.url}/chat/completions`,
         headers: { Authorization: `Bearer ${c.key}`, 'Content-Type': 'application/json' },
         data: { ...body, model: c.model },
         connectTimeout: 20000,
-        readTimeout: 150000,
+        readTimeout: opts.readTimeout ?? 120000,
       })
       status = res.status
       reply = res.data
     } catch (e) {
-      throw new RecognizeError(explainHttp(0, (e as Error).message))
+      throw new AiError(explainHttp(0, (e as Error).message))
     }
   } else {
-    const res = await api<{ status: number; body: string }>('/api/ai/relay', { method: 'POST', json: { kind: 'vision', body }, timeoutMs: 170000 })
+    const res = await api<{ status: number; body: string }>('/api/ai/relay', { method: 'POST', json: { kind, body }, timeoutMs: (opts.readTimeout ?? 120000) + 20000 })
     status = res.status
     try {
       reply = JSON.parse(res.body)
@@ -128,8 +163,21 @@ export async function recognizePhoto(image: Blob, mealHint?: string | null): Pro
       reply = res.body
     }
   }
-  if (status !== 200) throw new RecognizeError(explainHttp(status, typeof reply === 'string' ? reply : JSON.stringify(reply)))
-  const content = (reply as { choices?: { message?: { content?: string } }[] })?.choices?.[0]?.message?.content
-  if (typeof content !== 'string') throw new RecognizeError('模型返回的格式不对，换个模型试试')
-  return content.trim()
+  if (typeof reply === 'string' && status === 200) {
+    try {
+      reply = JSON.parse(reply)
+    } catch {
+      /* left as text: reported below */
+    }
+  }
+  if (status !== 200) throw new AiError(explainHttp(status, typeof reply === 'string' ? reply : JSON.stringify(reply)))
+  if (!reply || typeof reply !== 'object') throw new AiError('模型返回的格式不对，换个模型试试')
+  return reply as ChatReply
+}
+
+/** Text of a reply message (some providers send a list of parts). */
+export function replyText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) return content.map((p) => (typeof p === 'string' ? p : ((p as { text?: string })?.text ?? ''))).join('')
+  return ''
 }
