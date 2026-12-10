@@ -1,6 +1,7 @@
 // Personal food library: what you have eaten before is the best dictionary for what you eat now.
 // Typing "牛肉面" or "鸡胸肉 150g" matches it offline, no API call. Unmatched text goes to the PC parser.
 
+import { formatAmount, parsePortion, qtyFromQuery, scaleNutrition } from './portion'
 import type { DietDraft, DietRow } from './types'
 
 export interface FoodEntry {
@@ -32,21 +33,13 @@ export function buildLibrary(rows: DietRow[]): FoodEntry[] {
       times: (prev?.times ?? 0) + 1,
       lastDate: r.date,
     }
-    // keep the latest values, count every time
-    byName.set(key, prev && prev.lastDate > r.date ? { ...prev, times: entry.times } : entry)
+    // keep the latest values, count every time; but an amount that splits into units (3个, 150g)
+    // beats one that does not (a mixed dish written out), so the entry can be picked by count
+    const splits = (e: FoodEntry) => parsePortion(e.amount).unit !== '份' || !e.amount
+    const keepPrev = prev && (prev.lastDate > r.date ? !(splits(entry) && !splits(prev)) : splits(prev) && !splits(entry))
+    byName.set(key, keepPrev ? { ...prev, times: entry.times, lastDate: prev.lastDate > r.date ? prev.lastDate : r.date } : { ...entry, lastDate: prev && prev.lastDate > r.date ? prev.lastDate : r.date })
   }
   return [...byName.values()]
-}
-
-/** Grams in an amount like '150g', '熟面 240g', '一份 350g'. */
-function grams(text?: string | null): number | null {
-  const m = text?.match(/(\d+(?:\.\d+)?)\s*(?:g|克)/i)
-  return m ? Number(m[1]) : null
-}
-
-function count(text: string): number | null {
-  const m = text.match(/(?:[x×*]\s*(\d+(?:\.\d+)?))|(?:(\d+(?:\.\d+)?)\s*(?:个|份|碗|杯|片|根|只|块|盒|瓶))/)
-  return m ? Number(m[1] ?? m[2]) : null
 }
 
 function score(query: string, name: string): number {
@@ -80,30 +73,17 @@ export function search(library: FoodEntry[], text: string, limit = 6): FoodEntry
     .map((x) => x.e)
 }
 
-/** A draft from a library entry, scaled by the grams or count typed in the query. */
+/** A draft from a library entry: the number of units comes from the query ("水饺 5个", "鸡胸肉 150g", "×2"),
+ *  otherwise it is what was eaten last time. The draft carries the unit so the amount can be changed later. */
 export function draftFrom(entry: FoodEntry, text: string, date: string, meal: string | null): DietDraft {
-  const wantG = grams(text)
-  const haveG = grams(entry.amount)
-  const n = count(text)
-  let factor = 1
-  let amount = entry.amount
-  if (wantG && haveG) {
-    factor = wantG / haveG
-    amount = `${wantG}g`
-  } else if (n) {
-    factor = n
-    amount = entry.amount ? `${entry.amount} ×${n}` : `×${n}`
-  }
-  const scale = (v: number | null) => (v == null ? null : Math.round(v * factor * 10) / 10)
+  const p = parsePortion(entry.amount)
+  const qty = qtyFromQuery(p, text) ?? p.qty
   return {
     date,
     meal_type: meal,
     food_name: entry.name,
-    amount,
-    calories: entry.calories == null ? null : Math.round(entry.calories * factor),
-    protein: scale(entry.protein),
-    fat: scale(entry.fat),
-    carbs: scale(entry.carbs),
+    amount: formatAmount(p, qty),
+    ...scaleNutrition(entry, p.qty, qty),
     source: 'library',
   }
 }

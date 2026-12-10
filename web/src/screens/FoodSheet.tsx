@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { MEALS } from '../lib/rules'
 import type { DietDraft } from '../lib/types'
+import { QtyStepper } from '../ui/QtyStepper'
 import { Button, Field, NumberInput, Segmented, Sheet, inputCls } from '../ui/kit'
 
 export function FoodSheet({
@@ -45,6 +46,9 @@ export function FoodSheet({
         <Segmented fill label="餐次" options={MEALS.map((m) => ({ value: m, label: m }))} value={d.meal_type ?? MEALS[0]} onChange={(m) => set({ meal_type: m })} />
         <Field label="吃了什么">
           <input className={inputCls} value={d.food_name} onChange={(e) => set({ food_name: e.target.value })} placeholder="清汤牛肉面" />
+        </Field>
+        <Field label="数量" hint="改数量，热量和三大营养素按比例一起变">
+          <QtyStepper draft={d} onChange={setD} />
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="分量">

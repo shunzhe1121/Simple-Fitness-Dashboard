@@ -11,6 +11,8 @@ import { save } from '../lib/db'
 import { draftFrom, search, type FoodEntry } from '../lib/foods'
 import { useLibrary } from '../lib/hooks'
 import { parseFoods } from '../lib/parse'
+import { parsePortion, perUnitLabel } from '../lib/portion'
+import { QtyStepper } from '../ui/QtyStepper'
 import { useSelectedDate } from '../lib/router'
 import { MEALS, mealTypeFor } from '../lib/rules'
 import type { DietDraft, DietRow } from '../lib/types'
@@ -170,7 +172,7 @@ export function AddSheet({ open, onClose, onPickPhotos }: { open: boolean; onClo
                 <span className="min-w-0 flex-1">
                   <span className="block text-[15px]">{e.name}</span>
                   <span className="block truncate text-[12px] text-ink-3">
-                    {e.amount ?? '一份'} · 吃过 {e.times} 次
+                    {perUnitLabel(parsePortion(e.amount), e.calories)} · 上次 {e.amount ?? '一份'} · 吃过 {e.times} 次
                   </span>
                 </span>
                 <span className="num text-[15px] font-semibold">{fmt(draftFrom(e, text, date, meal).calories)}</span>
@@ -205,20 +207,25 @@ export function AddSheet({ open, onClose, onPickPhotos }: { open: boolean; onClo
         {drafts.length > 0 && (
           <motion.ul initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="mt-4 grid gap-2">
             {drafts.map((d, i) => (
-              <motion.li key={i} layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="flex items-center gap-2 rounded-2xl border border-line bg-raised px-3 py-2.5">
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[15px]">{d.food_name}</span>
-                  <span className="block truncate text-[12px] text-ink-3">
-                    {d.meal_type} · {d.amount ?? '一份'} · 蛋白 {fmt(d.protein)}g
+              <motion.li key={i} layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="rounded-2xl border border-line bg-raised px-3 py-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[15px]">{d.food_name}</span>
+                    <span className="block truncate text-[12px] text-ink-3">
+                      {d.meal_type} · {d.amount ?? '一份'} · 蛋白 {fmt(d.protein)}g
+                    </span>
                   </span>
-                </span>
-                <span className="num text-[16px] font-semibold">{fmt(d.calories)}</span>
-                <button type="button" aria-label="修改" onClick={() => setEditing(i)} className="grid h-10 w-10 place-items-center text-ink-3">
-                  <IconPencil size={18} />
-                </button>
-                <button type="button" aria-label="去掉" onClick={() => setDrafts((ds) => ds.filter((_, j) => j !== i))} className="grid h-10 w-10 place-items-center text-ink-3">
-                  <IconX size={18} />
-                </button>
+                  <span className="num text-[16px] font-semibold">{fmt(d.calories)}</span>
+                  <button type="button" aria-label="修改" onClick={() => setEditing(i)} className="grid h-10 w-10 place-items-center text-ink-3">
+                    <IconPencil size={18} />
+                  </button>
+                  <button type="button" aria-label="去掉" onClick={() => setDrafts((ds) => ds.filter((_, j) => j !== i))} className="grid h-10 w-10 place-items-center text-ink-3">
+                    <IconX size={18} />
+                  </button>
+                </div>
+                <div className="mt-1.5">
+                  <QtyStepper size="sm" draft={d} onChange={(next) => setDrafts((ds) => ds.map((x, j) => (j === i ? next : x)))} />
+                </div>
               </motion.li>
             ))}
           </motion.ul>

@@ -49,6 +49,12 @@ export const IconPlus = (p: P) => (
     <path d="M12 5v14M5 12h14" />
   </Svg>
 )
+export const IconMinus = (p: P) => (
+  <Svg {...p}>
+    <path d="M5 12h14" />
+  </Svg>
+)
+
 export const IconCheck = (p: P) => (
   <Svg {...p} strokeWidth={2.4}>
     <path d="M5 12.5 9.5 17 19 7" />

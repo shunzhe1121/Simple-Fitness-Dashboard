@@ -35,6 +35,12 @@ describe('food library', () => {
     expect(d.amount).toBe('150g')
     expect(d.protein).toBe(15)
     const buns = lib.find((e) => e.name === '猪肉包')!
-    expect(draftFrom(buns, '猪肉包 ×2', '2026-12-06', null).calories).toBe(644)
+    // 140g（2个）: one bun is the unit, so ×2 and 2个 both mean two buns
+    expect(draftFrom(buns, '猪肉包 ×2', '2026-12-06', null).calories).toBe(322)
+    const three = draftFrom(buns, '猪肉包 3个', '2026-12-06', null)
+    expect(three.calories).toBe(483)
+    expect(three.amount).toBe('3个（约210g）')
+    // nothing typed: last time's amount
+    expect(draftFrom(buns, '猪肉包', '2026-12-06', null).calories).toBe(322)
   })
 })
